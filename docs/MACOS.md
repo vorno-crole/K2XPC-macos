@@ -1,0 +1,162 @@
+# K2XPC on an Intel Mac
+
+Status (22 December 2026): **assessment done, memory design measured, no code ported yet.** The branch `macos-intel` starts from
+`v1.0.4`. Nothing here changes the Windows build.
+
+## Goal and approach
+
+Run K2XPC natively on an Intel Mac with an AMD graphics card, through MoltenVK (Vulkan on Metal). Apple silicon is a different
+project (arm64, 16 KiB pages) and is not attempted; Rosetta is untried.
+
+K2XPC is a good fit for this in one respect and a hard one in another:
+
+- **The game code is already x86-64.** The PPU and SPU programs are translated ahead of time to C++ (`tools/ppurecomp`,
+  `tools/spurecomp`) and compiled for x86-64-v3. Nothing is interpreted or translated while the game runs, so an Intel Mac runs the
+  same code a Windows PC does. The recompilers contain no Windows calls.
+- **The runtime is Windows-only, and there is no Linux port to follow.** 38 files under `runtime/` include `windows.h`. The usual
+  way of porting (a macOS file that mirrors the Linux one) does not apply. Instead, each Windows-only piece gets a macOS piece next
+  to it: whole files where the file is all platform (audio output, HID, launcher, vertical blank), `#if defined(__APPLE__)` branches
+  where only a few lines are (memory, faults, threads). No restructuring, so that new K2XPC releases can be rebased onto.
+
+The game files are needed exactly as on Windows (README, "What you need"): the disc, update 1.29's EBOOT decrypted to `EBOOT.elf`,
+and update 1.28's data. None of it is part of the repository.
+
+## Target machine
+
+| | |
+|---|---|
+| Processor | Intel Core i7-9700K, 8 cores, 8 threads. AVX2, BMI1/2, FMA, MOVBE, F16C: x86-64-v3 is safe |
+| Graphics | AMD Radeon RX 6600 XT, 8 GB (RDNA 2), Metal 3 |
+| Memory | 32 GB |
+| System | macOS 15.4 (24E248) |
+| Displays | 2560x1440 and 1920x1080 |
+
+## Toolchain
+
+All from Homebrew, Intel (`/usr/local`):
+
+| Tool | Version | Use |
+|---|---|---|
+| LLVM (clang, lld) | 23.1.4 | the same compiler family as clang-cl on Windows; `[[clang::musttail]]` is needed |
+| MoltenVK | 1.4.2 | 1.4.2 or newer is required (1.2.x reports Vulkan 1.2 and samples R8_UNORM as zero on AMD) |
+| Vulkan loader, headers, SPIRV-Tools | 1.4.363.0 | the version the Windows build uses (VULKAN_SDK 1.4.363.0) |
+| glslang | 16.6.0 | the renderer's own GLSL (`runtime/src/gpu/glsl`) |
+| SDL3 | 3.4.18 | window, input, possibly audio |
+| CMake, Ninja | 4.4.4, 1.13.2 | |
+| Python | 3.15.2 | shader and SPU tools |
+
+The minimum macOS is 14.4, for `os_sync_wait_on_address`.
+
+## Measured on this machine
+
+`tools/macos/memprobe.cpp` (no game, no graphics card; build line at its top) tests what `runtime.cpp`, `spu.cpp` and
+`gpu/watch.cpp` do on Windows. Each test was run with a POSIX signal handler and with a Mach exception port.
+
+| Test | Windows does | macOS | Result |
+|---|---|---|---|
+| A. Reserve 4 GiB + 64 KiB of guest space, commit parts on demand | `VirtualAlloc2` reserve, `VirtualAlloc` commit | `mmap` PROT_NONE, `mprotect` to commit | works |
+| B. One shared memory object at two guest addresses (one read-only), and unmapped back into the reservation | placeholders, `MapViewOfFile3`, `UnmapViewOfFile2` | `shm_open` + `mmap(MAP_FIXED \| MAP_SHARED)`; `mmap(MAP_FIXED, PROT_NONE)` to give back | works; `mach_vm_remap` works too |
+| C. A write to a write-protected page: fault, handler, `mprotect`, carry on | vectored exception handler | signal handler | **6 µs a fault** (5.9, 6.2, 6.2 over three rounds of 20,000) |
+| | | Mach exception port | 17 to 18 µs a fault |
+| | | `mprotect` of one 4 KiB page alone | 1.1 µs |
+| D. Threads that touch a page the GPU owns wait until the queue thread releases it, then read the GPU's data | the handler waits on a condition variable | signal: wait in the handler. Mach: the reply is held back until the page is served, and no thread waits | both work: 6 threads x 50 rounds, every value right. Wait 2.4 ms for a 2 ms hold |
+| E. Read fault or write fault | `ExceptionInformation[0]` | bit 1 of the x86 page-fault error code (`__es.__err`, from the signal context or `thread_get_state(x86_EXCEPTION_STATE64)`) | right every time |
+| F. Wait on an address | `WaitOnAddress`, `WakeByAddress*` | `os_sync_wait_on_address`, `os_sync_wake_by_address_*` | works |
+
+Decisions taken from these:
+
+- **Guest memory:** a PROT_NONE reservation. Shared memory objects become `shm_open` file descriptors (unlinked at once), mapped
+  with `MAP_FIXED` into the shared area 0x30000000..0xC0000000. That area needs no placeholders: on macOS, mapping over a reserved
+  range and mapping PROT_NONE back is enough.
+- **Faults:** a signal handler (SIGBUS and SIGSEGV) is the first choice. It works the way the vectored handler does on Windows,
+  with each faulting thread handling its own fault, and is three times faster than a Mach exception port. The Mach exception port
+  with replies held back is the fallback if waiting inside a signal handler ever deadlocks. Under lldb, the signal route needs
+  `process handle SIGBUS SIGSEGV -s false -n false`.
+- `watch.cpp` opens a whole 64 KiB group (16 pages) per write fault and stops arming pages that fault often (`HOT`). At 6 µs a fault
+  the fault count matters less than it would at 18 µs. To be compared with the counters (`stat_write_faults`) once the game runs.
+
+## Graphics: what the renderer needs, against MoltenVK 1.4.2 on this card
+
+The renderer asks for Vulkan 1.1 and enables only what it finds (`vk_init`, `gpu/vk.cpp`). Not yet checked on the card itself
+(`vkcaps`); the MoltenVK column comes from earlier ports measured on the same card, macOS and MoltenVK.
+
+| Need | Where | MoltenVK on AMD | Rating |
+|---|---|---|---|
+| Vulkan 1.1, BC1-3, independent blend (required) | `vk_init` | yes | fine |
+| D24S8 depth, with D32S8 when it is missing | `vk_init` | D24S8 on AMD | fine |
+| Extended dynamic state | `vk_init` | yes | fine |
+| Logic ops | `gpu/state.cpp`: **fatal** when the game enables them and the card lacks them | no | unknown whether the game uses them; the first boot tells |
+| Depth bounds test | `gpu/state.cpp`: **fatal** the same way | no | probably used by deferred lights; needs an emulation, or the lights may reach past their volume |
+| A1R5G5B5, R4G4B4A4, R5G6B5 textures; R5G6B5 colour targets | `gpu/texture.cpp`, `gpu/state.cpp` | none on AMD | needs work: RGBA8 with expansion on upload and packing on read-back |
+| Conditional rendering (lights hidden by occlusion) | `RENDERER.md` 5 | no | existing fallback (`KZ_NO_CONDITIONAL=1` passes the renderer tests); costs waits on the queue thread |
+| Triangle fans (RSX primitives 7 and 10) | `native_topology` | emulated with a compute pass per draw | needs work: lists through `to_lists`, which exists |
+| 3D textures | sampled only, as far as read | sampled 3D works; 2D views of 3D images do not | check |
+| Vertex strides that are not multiples of 4 | vertices are read from a storage buffer mirror | MoltenVK's stride limit does not apply to that | probably fine |
+| Fullscreen exclusive | `VK_EXT_full_screen_exclusive` | Windows only, optional | fine |
+| Win32 surface | `vkCreateWin32SurfaceKHR` | no | needs work: Metal surface; portability enumeration on the instance and `VK_KHR_portability_subset` on the device |
+| 16 texture units per fragment program | RSX limit | 16 samplers per stage with direct binding | at the limit; watch for refused pipelines |
+
+## Windows-only pieces of the runtime
+
+| Area | Files | Windows | macOS |
+|---|---|---|---|
+| Guest memory, shared memory objects | `runtime.cpp` | `VirtualAlloc2`, placeholders, `MapViewOfFile3` | `mmap`, `shm_open` (measured) |
+| Faults: guest, SPU local store guard, GPU write watch | `runtime.cpp`, `spu.cpp`, `gpu/watch.cpp` | vectored exception handlers, `VirtualProtect`, `VirtualQuery` | signal handler, `mprotect`, `mach_vm_region` (measured) |
+| Threads | `runtime.cpp`, `spu.cpp`, `spurs.cpp`, ... | `_beginthreadex` with 64 MiB stack reservations, `SetThreadPriority`, `SetThreadDescription` | pthreads with set stack sizes, QoS classes, `pthread_setname_np` |
+| Waiting | `spu.cpp`, `imports.cpp`, `spurs.cpp`, `gpu/watch.cpp` | `WaitOnAddress`, SRW locks, condition variables, events | `os_sync_wait_on_address` (measured), std or pthread |
+| Time | 9 files | `QueryPerformanceCounter`, waitable timers, `timeBeginPeriod` | `mach_absolute_time`, `mach_wait_until` |
+| The engine's cooperative threads | `fiber.cpp`, `spurs.cpp` | fibers with float state, reused through `longjmp` | a small x86-64 context switch that also saves MXCSR and the x87 control word |
+| Game module | `game_link.cpp`, `runtime/game`, `CMakeLists.txt` | DLL, delay-loaded; the exe exports functions to it (`exe_exports.txt`, `.def`) | dylib opened with `dlopen`; linked with `-bundle_loader` or `-undefined dynamic_lookup` against the exe |
+| Compiler dialect | `runtime/include/kz/*.h`, `fltused.cpp` | `__declspec`, `__forceinline`, `__vectorcall`, Microsoft `_setjmp`, `__chkstk` | macros for clang on macOS; `__chkstk` not needed |
+| Build | `CMakeLists.txt`, `game_build.cpp` | clang-cl flags, the launcher runs clang-cl on the player's PC | clang flags; the launcher runs clang |
+| Window and Vulkan surface | `gpu/vk.cpp` | Win32 window on its own thread | SDL3 window on the main thread (AppKit requires it); the game on another thread |
+| Mouse and keyboard | `kbm.cpp` | raw input, `ClipCursor` | SDL3 relative mouse |
+| Controllers | `input.cpp`, `ds4.cpp` | XInput; DualShock 4 and DualSense through HID | SDL3 gamepads, with sensors and rumble |
+| Sound | `audio_out.cpp` | WASAPI, 5.1 and 7.1 | Core Audio (AudioUnit) or SDL3 audio |
+| Movies | `h264.cpp` | Media Foundation H.264 | VideoToolbox. AC-3 (`ac3.cpp`) is K2XPC's own and needs nothing |
+| System font fallback | `font.cpp` | DirectWrite | Core Text |
+| Vertical blank | `display_sync.cpp` | `D3DKMTWaitForVerticalBlankEvent` | CVDisplayLink, or the timer it already falls back to |
+| Hashes | `game_build.cpp` and 3 others | BCrypt SHA-256 | CommonCrypto |
+| Launcher, dialogs, updater | `launcher.cpp`, `dialogs.cpp`, `updater.cpp` | Direct2D, DirectWrite, WIC, WinHTTP | later; until then the game starts from the command line, and the updater is off |
+| Profilers, stack dumps | `sampler.cpp`, `profile.cpp`, `rsx_main.cpp` | `SuspendThread`, `GetThreadContext`, `RtlVirtualUnwind` | `thread_suspend`, `thread_get_state`; not needed to play |
+| Paths and text | 38 files | `wchar_t`, UTF-16 | UTF-8; `wchar_t` is 4 bytes on macOS |
+
+The recompilers, the shader translators and the generated code's headers use no `long` that assumes Windows' 32 bits.
+
+## Risks, most likely to matter first
+
+1. **Logic ops and the depth bounds test.** Both stop the game with a message when it uses them and the card lacks them. Which ones
+   the game uses is known only after the first boot.
+2. **Waiting inside the signal handler** in `gpu/watch.cpp` on real game threads, where the probe had only test threads. Fallback
+   measured (Mach, replies held back).
+3. **Packed 16-bit formats**, as textures and as a colour target: dark or missing textures until they are expanded.
+4. **Speed without conditional rendering**, on 8 threads where the tested PCs had 16 (`cpus.h` gives 6 SPUs from 8 threads on).
+5. **The engine's cooperative threads** (fibers reused through `longjmp`) on a hand-written context switch.
+
+## Phases
+
+| Phase | Done when | State |
+|---|---|---|
+| 0. Assessment | requirements checked against this card; memory and fault costs measured | done, apart from `vkcaps` on the card |
+| 1. Toolchain | `ppurecomp` builds with clang on macOS and translates the 1.29 EBOOT | waiting for the game files |
+| 2. Runtime builds | it links, and the SPURS, services and renderer tests pass | |
+| 3. Boot | window, Vulkan device, title screen | |
+| 4. Correct | the opening cutscene matches the PS3 reference as on Windows | |
+| 5. Play | a whole mission at 60 fps; saves written and read back | |
+| 6. Package | an `.app` that starts from Finder | |
+
+## Next steps
+
+1. `vkcaps` on the card with MoltenVK 1.4.2, to confirm the graphics table.
+2. Build `ppurecomp` with clang on macOS (it has no Windows calls).
+3. The macOS pieces that need no game: memory and faults as measured, threads, waiting, time, the context switch, and a stress test
+   for them.
+4. CMake for clang on macOS, and the game module as a dylib.
+5. With the game files: translate the EBOOT and build. Then the SPURS and services tests, then the first boot from the command line.
+
+## Other routes considered
+
+- **Windows on the same PC.** K2XPC 1.0.4 runs as released. The README's tested AMD card, an RX 6700 XT, is close to this one.
+  This is the quickest way to play; it is not a Mac port.
+- **The Windows build under Wine or CrossOver.** Wine passes Vulkan to MoltenVK, so the same logic op and depth bounds stops can
+  happen. Whether Wine handles placeholder memory and the launcher's own compiler is unknown. Not tried.
