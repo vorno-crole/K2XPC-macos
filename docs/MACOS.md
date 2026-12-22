@@ -266,3 +266,15 @@ Build (`cmake/macos.cmake`), translate the game code (`ppurecomp`, `spurecomp.py
 
 Then `KZ_DISC=<disc folder> tools/macos/play.sh <update folder> [user folder]`. A mounted ISO works as the disc folder.
 F11, Alt+Enter or Cmd+Ctrl+F switch between a window and fullscreen; F9 records a bug report.
+- 22 Dec. First play test by the user. **The game uses the depth bounds test** (deferred lights, at the first cut scene of the
+  campaign) and stopped there, as K2XPC does on purpose when a card lacks it. On macOS it is now left out (every pixel passes):
+  a light may then reach past its volume where its own falloff does not end it. To compare with a reference; if it shows, emulate
+  it (in the light shaders, or a stencil pass). The opening film plays: VideoToolbox decodes the 720p H.264, the AC-3 sound has
+  no underruns.
+- 22 Dec. **(skill)** Fullscreen frame pacing on MoltenVK: it offers FIFO and IMMEDIATE but no MAILBOX, so a renderer that prefers
+  MAILBOX ends up on FIFO. With the engine on its own 60 Hz timer and the display at 60 Hz, the two clocks sit almost in phase,
+  and in fullscreen (direct to the display) about 1 frame in 20 waits a whole extra refresh: 95th percentile 33 ms at an average
+  of 60 fps. In a window the compositor hid it (19.5 ms). The fix is the engine's vertical blank following the display's (a
+  display link). A 59 Hz second monitor was a red herring: the game was on the 60 Hz one. Ask which display before blaming one.
+- 22 Dec. macOS starts in a window until the player chooses otherwise (`port_settings.cpp`): fullscreen takes a Space of its own
+  on macOS, which a player may not expect.
