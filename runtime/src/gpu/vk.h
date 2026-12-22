@@ -80,6 +80,7 @@ struct DrawState {                                                     // everyt
 struct DrawCmd {
     Pipeline* pipe; VkDescriptorSet tex; u32 vs_off, fs_off, vs_set;   // vs_set: which vertex/uniform descriptor set (always 0 for now)
     u32 count, first, index_off; u8 index;                             // index: 0 none, 2 or 4 bytes
+    u32 indirect = ~0u;                                                // macOS: the draw's indirect record in the ring (runtime/src/mac/predicate.cpp); ~0u: a direct draw
     DrawState s;
 };
 struct PassBegin { VkRenderPass rp; VkFramebuffer fb; u32 w, h; u32 target, depth, formats; }; // the last three: addresses and number of colour targets, for KZ_GPU_PASSES
@@ -102,6 +103,7 @@ struct Batch {
     Present present;
     std::vector<std::function<void()>> done;                           // run on the front end once the GPU has finished the batch
     u64 ring_end = 0, vring_begin = 0, vring_end = 0;
+    u64 ring_begin = 0; // macOS: where the batch's part of the ring starts (vk.cpp, the ring's stage)
     std::vector<Chore> chores; std::atomic<u32> chores_taken{ 0 }, chores_done{ 0 };
 };
 constexpr u32 QUERIES_PER_BATCH = 2048;

@@ -12,6 +12,9 @@
 #include "../rsx_backend.h"
 #include "../runtime.h"
 #include "../port_settings.h"
+#if defined(__APPLE__)
+#include "../mac/predicate.h"
+#endif
 #include <algorithm>
 #include <numeric>
 #include <array>
@@ -92,6 +95,16 @@ struct Tally { std::shared_ptr<Tally> before; bool done() const { for (const Tal
 static std::shared_ptr<Tally> tally = std::make_shared<Tally>(); static bool drew_since_reset;
 static void query_end() { if (query >= 0) { cur->cmds.push_back({ Cmd::QUERY_END, (u32)query }); query = -1; } }
 static bool render_on = true; static s64 predicate = -1; static Buffer predicates; // conditional rendering: decided here, or by the GPU from a word in the predicate buffer
+#if defined(__APPLE__)
+// macOS: conditional rendering on the GPU without VK_EXT_conditional_rendering (runtime/src/mac/predicate.cpp). While a condition stands, each draw
+// gets an indirect record in a block reserved when the condition began, and a compute pass sets the records' instance counts from the pixel count.
+// A draw that finds the block full or another batch open falls back to waiting for the count, as without the extension on Windows.
+struct GpuPredicate { s64 word = -1; u32 ea = 0, first = 0, used = 0; u8* p = nullptr; u64 batch = 0; };
+static GpuPredicate gpu_pred;
+#define KZ_PREDICATED (predicate >= 0 || gpu_pred.word >= 0)
+#else
+#define KZ_PREDICATED (predicate >= 0)
+#endif
 void pass_end() { if (!in_pass) return; query_end(); if (predicate >= 0) cmd_fn([](VkCommandBuffer cb) { vk.EndConditional(cb); }); cur->cmds.push_back({ Cmd::END, 0 }); in_pass = false; }
 
 struct Release { u32 ea, value; std::shared_ptr<Tally> t; };           // t set: a report, otherwise a label
@@ -194,6 +207,9 @@ static void clear(u32 mask) {
     aside_mind(true);
     if (!unexpected.empty()) kz_fatal(nullptr, "gpu: %s = %08X is not implemented (method %04X)", what_is(unexpected[0] * 4), reg[unexpected[0]], unexpected[0] * 4);
     frame_stats.clears++; if (!render_on || !(mask & 0xF3)) return;
+#if defined(__APPLE__) // a clear under a condition the GPU decides: the count is waited for (rare)
+    if (gpu_pred.word >= 0) { backend_sync(); if (!ld32(guest(gpu_pred.ea) + 8)) return; }
+#endif
     u32 cm = mask >> 4 & 15, slots = cm ? (1u << target_count()) - 1 : 0; bool z = mask & 1, st = mask & 2; u32 zf = R(RT_FORMAT) >> 5 & 7; if (zf == 1) st = false;
     Targets t = targets(slots, z || st); t.writes_depth = z; VkRect2D area; region(t, false, area); if (!area.extent.width) return;
     bool full = predicate < 0 && area.offset.x == 0 && area.offset.y == 0 && area.extent.width == t.pw && area.extent.height == t.ph;
@@ -556,9 +572,17 @@ static void draw_now() {
         kz_log("  unit %u: %08X format %02X %ux%u remap %08X filter %08X, kind %02X, image %ux%u x%u fmt %d", n, u.r[0], u.r[1] >> 8 & 0xFF, u.r[6] >> 16, u.r[6] & 0xFFFF, u.r[4], u.r[5], u.kind, u.image ? u.image->w : 0, u.image ? u.image->h : 0, u.image ? u.image->samples : 0, u.image ? (int)u.image->fmt : 0); }
     dc.pipe = pipeline_get(k); dc.tex = texture_set(tb, fi.tex_mask); dc.vs_off = vu.off; dc.fs_off = fu.off; dc.count = ix.count; dc.index = ix.bytes; dc.index_off = ix.off; dc.first = ix.bytes ? 0 : ix.lo;
     if (cur->query_count >= QUERIES_PER_BATCH) kz_fatal(nullptr, "gpu: more than %u pixel counts in one batch", QUERIES_PER_BATCH);
+#if defined(__APPLE__)
+    if (gpu_pred.word >= 0) {
+        if (gpu_pred.batch != cur->id || gpu_pred.used == kz_mac::kPredicateRecords) { // the block is not in this batch, or full: wait for the count instead
+            static u32 n; if (++n <= 3 || n % 1000 == 0) kz_log("gpu: a condition outlasted its block of records; its pixel count is waited for (time %u)", n);
+            backend_sync(); const bool on = ld32(guest(gpu_pred.ea) + 8) != 0; gpu_pred.word = -1; if (!on) { render_on = false; return; }
+        } else { const u32 slot = gpu_pred.used++; const u32 rec[5] = { dc.count, 0, dc.index ? dc.index_off / dc.index : dc.first, 0, 0 }; memcpy(gpu_pred.p + slot * 20, rec, 20); dc.indirect = gpu_pred.first + slot * 20; }
+    }
+#endif
     pass_begin(t); count_pixels(); cur->cmds.push_back({ Cmd::DRAW, (u32)cur->draws.size() }); cur->draws.push_back(dc); pass_drawn(t, slots, z_write || (st_test && (s.st_write_mask[0] | s.st_write_mask[1])), s.scissor, !z_write); lap(5);
     // The GPU works on a frame while the rest of it is still being read: the engine's post effects wait for its first pictures.
-    static const u32 piece = [] { const char* e = getenv("KZ_PIECE"); return e ? (u32)atoi(e) : 100u; }(); if (cur->draws.size() >= piece && predicate < 0) batch_submit();
+    static const u32 piece = [] { const char* e = getenv("KZ_PIECE"); return e ? (u32)atoi(e) : 100u; }(); if (cur->draws.size() >= piece && !KZ_PREDICATED) batch_submit();
 }
 
 // ---- reports
@@ -594,7 +618,11 @@ static bool release(u32 ea, u32 v) { // true: the label is stored later, when th
 void backend_sync() { if (aside_on) aside_settle("sync", 0); if (!deliver()) { batch_wait(cur->id); if (!deliver()) kz_fatal(nullptr, "gpu: a pixel count never completed"); } }
 void backend_wait() { if (aside_on) aside_settle("wait", 0); batch_wait(cur->id); deliver(); }
 static void conditional(u32 v) {
-    u32 mode = v >> 24; if (predicate >= 0) { pass_end(); predicate = -1; } if (mode == 1) { render_on = true; return; } if (mode != 2) kz_fatal(nullptr, "gpu: conditional rendering mode %u", mode);
+    u32 mode = v >> 24; if (predicate >= 0) { pass_end(); predicate = -1; }
+#if defined(__APPLE__)
+    gpu_pred.word = -1;
+#endif
+    if (mode == 1) { render_on = true; return; } if (mode != 2) kz_fatal(nullptr, "gpu: conditional rendering mode %u", mode);
     u32 ea = gcm_report_ea(R(DMA_REPORT), v & 0xFFFFFF); auto it = reported.find(ea);
     if (it != reported.end()) { // usually a report from just before, which the GPU can test by itself
         Tally& t = *it->second; if (t.done()) { render_on = t.total() != 0; return; }
@@ -604,7 +632,20 @@ static void conditional(u32 v) {
             cmd_fn([=](VkCommandBuffer cb) { vkCmdCopyQueryPoolResults(cb, q.pool, q.slot, 1, predicates.b, at, 4, VK_QUERY_RESULT_WAIT_BIT); VkBufferMemoryBarrier b{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER }; b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; b.dstAccessMask = VK_ACCESS_CONDITIONAL_RENDERING_READ_BIT_EXT; b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; b.buffer = predicates.b; b.offset = at; b.size = 4; vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_CONDITIONAL_RENDERING_BIT_EXT, 0, 0, nullptr, 1, &b, 0, nullptr); });
             return;
         }
+#if defined(__APPLE__) // the same case without the extension: indirect draws, decided by a compute pass from the count (runtime/src/mac/predicate.cpp)
+        static const bool gpu_cond = [] { const char* e = getenv("KZ_COND"); return e && !strcmp(e, "gpu"); }(); // measured slower so far (docs/MACOS.md): off unless asked for
+        if (gpu_cond && !vk.conditional && !t.sum && t.queries.size() == 1 && (!t.before || (t.before->done() && !t.before->total()))) {
+            if (!predicates.b) predicates = buffer_create(65536, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false);
+            pass_end(); constexpr u32 R = kz_mac::kPredicateRecords; ring_room(R * 20 + 64, 0); const RingPtr r = ring_alloc(R * 20, 4); memset(r.p, 0, R * 20);
+            static u32 n; const Tally::Query q = t.queries[0]; gpu_pred = { (s64)(n++ % 16384), ea, r.off, 0, r.p, cur->id }; render_on = true;
+            cmd_fn([q, w = (u32)gpu_pred.word, first = r.off](VkCommandBuffer cb) { kz_mac::predicate_resolve(cb, q.pool, q.slot, predicates.b, w, ring.b, ring.size, first, R); });
+            return;
+        }
+#endif
     }
+#if defined(__APPLE__) // KZ_COND=late: last frame's count, still in the report the game reuses, instead of waiting for this one (an experiment: docs/MACOS.md)
+    if (static const bool late = [] { const char* e = getenv("KZ_COND"); return e && !strcmp(e, "late"); }(); late) { render_on = ld32(guest(ea) + 8) != 0; return; }
+#endif
     backend_sync(); render_on = ld32(guest(ea) + 8) != 0; static u32 n; if (++n <= 3 || n % 10000 == 0) kz_log("gpu: conditional rendering waits for a pixel count, spread over %zu queries (time %u)", it != reported.end() ? it->second->queries.size() : 0, n);
 }
 
@@ -730,7 +771,7 @@ static bool aside_mind(bool clears) { // before a draw or clear of the next fram
 }
 static bool options_differ(); static bool size_differs();
 bool backend_aside_begin(const u32* mv, u32 n) { // pairs of method and value; false: not possible now
-    if (aside_on || predicate >= 0 || !unexpected.empty() || in_begin || (follow_settings && (size_differs() || options_differ()))) return false;
+    if (aside_on || KZ_PREDICATED || !unexpected.empty() || in_begin || (follow_settings && (size_differs() || options_differ()))) return false;
     query_end(); save_context(other); aside_tally = tally; if (drew_since_reset) { auto t = std::make_shared<Tally>(); t->before = tally; tally = t; } else tally = std::make_shared<Tally>(); aside_tally->open++; // a count that goes on over both parts is known when the part set aside has run
     used.clear(); dry = true; drawing = true; bool ok = true; try { for (u32 i = 0; i < n; i++) backend_method(mv[i * 2], mv[i * 2 + 1]); } catch (const BadAddress&) { ok = false; } catch (const Unhandled&) { ok = false; } dry = drawing = false;
     if (!ok) { aside_tally->open--; swap_context(other); return false; }

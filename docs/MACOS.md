@@ -278,3 +278,28 @@ F11, Alt+Enter or Cmd+Ctrl+F switch between a window and fullscreen; F9 records 
   display link). A 59 Hz second monitor was a red herring: the game was on the 60 Hz one. Ask which display before blaming one.
 - 22 Dec. macOS starts in a window until the player chooses otherwise (`port_settings.cpp`): fullscreen takes a Space of its own
   on macOS, which a player may not expect.
+- 22 Dec. **Frame pacing fixed: a Core Video display link** (`runtime/src/mac/display_link.mm`) gives the engine's vertical blank the
+  refresh of the window's display, as `D3DKMTWaitForVerticalBlankEvent` does on Windows. The "60 Hz" display really runs at
+  59.951 Hz. In a window: 95th percentile 33 -> 17.5 ms, longest frame 18 ms. The link moves with the window between displays.
+- 22 Dec. **Mission speed: measure with `tools/macos/bench.py`** (sands.py for the Mac: a copy of a save, windowless, muted, 32 s of
+  standing, turning, firing and walking; frame times from `KZ_FRAMES`). Baseline in the first mission: 26 fps, median 17 ms,
+  95th percentile 155 ms, GPU 69 ms a frame; **720 lines no faster than 1440**: not pixels.
+- 22 Dec. **(skill)** **The upload ring lived in system RAM.** The renderer's ring (constants, index buffers, texture uploads) was
+  host-visible coherent memory, which on a discrete AMD card through MoltenVK is system RAM read across PCIe on every draw. On
+  macOS the CPU now writes a stage and each batch copies its part into a ring in graphics memory first (as the renderer already did
+  for vertices): **26 -> 36 fps, GPU 69 -> 27 ms a frame.** Check every buffer the GPU reads often for its memory type.
+- 22 Dec. **Conditional rendering without the extension** was suspected next (the renderer waits for the pixel count on the CPU,
+  ~3 times a frame). Measured three ways: drawing as if visible (8 fps: the test culls a lot of light work), GPU-side predication
+  through indirect draws and a compute pass (`runtime/src/mac/predicate.*`, `KZ_COND=gpu`: 21 fps, as every culled light's draws
+  are now recorded and batches split mid-condition), and last frame's count from the report (`KZ_COND=late`: median 16 -> 10 ms,
+  but the same 95th percentile). Neither changes the spikes; the waiting path stays the default. **Measure before believing.**
+- 22 Dec. **(skill)** The renderer's own per-pass GPU timer (`KZ_GPU_PASSES`) put 17.6 of 27.9 ms on "copies", but only
+  0.1-0.4 GB/s crossed PCIe (`KZ_COPY_LOG=1`), and the link carries ~7 GB/s: MoltenVK's timestamps on AMD fall on encoder
+  boundaries and took in the gaps. **A Metal System Trace** (`xcrun xctrace record --template 'Metal System Trace' --attach PID
+  --time-limit 4s`, then `xctrace export` of `metal-gpu-intervals`, IDs resolved) gave the truth: per frame ~16 ms of the game's
+  render passes, **~14 ms of "Post-render-pass" encoders** (MoltenVK summing occlusion-query results after every Metal render pass
+  that had a query open: ~46 render -> compute -> render switches a frame), ~2.8 ms of texture uploads, ~2 ms of query resets.
+  Killzone 2 counts pixels nearly all the time, so nearly every pass has a query open.
+- 22 Dec. Next for speed: MoltenVK 1.4.2 sums visibility results in `MVKOcclusionQueryCommandEncoderState::endMetalRenderPass`
+  (`MVKCommandEncoderState.mm`). Summing once per command buffer, or before a query is read or reset, would remove most of those
+  switches; it needs a MoltenVK built from source (Apache 2.0) and shipped beside kz2.

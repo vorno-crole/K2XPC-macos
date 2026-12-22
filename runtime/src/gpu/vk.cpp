@@ -106,12 +106,18 @@ VkImageView image_view(Image* i, VkImageViewType type, VkFormat fmt, VkImageAspe
 
 // ---- batches
 static Batch batches[BATCHES]; static u64 next_id = 1, finished = 0; static u64 ring_head, ring_tail, vring_head, vring_tail; static Buffer vstage;
+#if defined(__APPLE__)
+// macOS: host-visible coherent memory is system RAM on a discrete AMD card, so a ring the GPU reads there costs a trip over PCIe for every
+// constant and index of every draw (GPU time in a mission: 50-80 ms a frame, the same at 720 lines as at 1440; docs/MACOS.md). The CPU
+// writes a stage instead, and each batch first copies its part to the ring in graphics memory, as vstage does for vertices.
+static Buffer rstage;
+#endif
 static std::deque<Batch*> work; static std::mutex work_mutex; static std::condition_variable work_cv, sent_cv; static std::thread recorder; static bool quit;
 u64 batch_finished() { return finished; }
 bool batch_busy() { return finished + 1 < cur->id; }
 static void batch_open() { // next_id - 1 is the newest batch
     Batch& b = batches[next_id % BATCHES]; if (next_id > BATCHES) batch_wait(next_id - BATCHES);
-    b.id = next_id++; b.cmds.clear(); b.draws.clear(); b.passes.clear(); b.fns.clear(); b.pre.clear(); b.uploads.clear(); b.chores.clear(); b.chores_taken = b.chores_done = 0; b.pre_waits = false; b.query_count = 0; b.present = {}; b.submitted = false; b.ring_end = ring_head; b.vring_begin = b.vring_end = vring_head; cur = &b;
+    b.id = next_id++; b.cmds.clear(); b.draws.clear(); b.passes.clear(); b.fns.clear(); b.pre.clear(); b.uploads.clear(); b.chores.clear(); b.chores_taken = b.chores_done = 0; b.pre_waits = false; b.query_count = 0; b.present = {}; b.submitted = false; b.ring_end = ring_head; b.ring_begin = ring_head; b.vring_begin = b.vring_end = vring_head; cur = &b;
 }
 // ---- copies that are put off
 static u64 settled;                                                    // all chores of the batches up to this one are done
@@ -197,7 +203,11 @@ void ring_room(u64 bytes, u64 vertex_bytes) {
     if (ring_head % RING_SIZE + bytes > RING_SIZE) ring_head = (ring_head / RING_SIZE + 1) * RING_SIZE;
     if (vring_head % VRING_SIZE + vertex_bytes > VRING_SIZE) vring_head = (vring_head / VRING_SIZE + 1) * VRING_SIZE;
 }
+#if defined(__APPLE__)
+RingPtr ring_alloc(u32 size, u32 align) { return take(rstage, RING_SIZE, ring_head, ring_tail, size, align, 0); }
+#else
 RingPtr ring_alloc(u32 size, u32 align) { return take(ring, RING_SIZE, ring_head, ring_tail, size, align, 0); }
+#endif
 RingPtr vring_alloc(u32 size, u32 phase) { RingPtr r = take(vstage, VRING_SIZE, vring_head, vring_tail, size, 4, phase); r.off += (u32)vmem_ring_base; return r; }
 
 struct Use { VkPipelineStageFlags stage; VkAccessFlags read, write; };
@@ -413,6 +423,9 @@ static void record_draws(VkCommandBuffer cb, Batch& b) {
             if (fresh || n.stencil_test != s.stencil_test) vk.SetStencilTestEnable(cb, n.stencil_test);
         }
         s = n; if (fresh) ix_kind = 0; fresh = false;
+#if defined(__APPLE__) // under a condition the GPU decides (runtime/src/mac/predicate.cpp): the record's instance count is 0 or 1
+        if (d.indirect != ~0u) { if (!d.index) vkCmdDrawIndirect(cb, ring.b, d.indirect, 1, 20); else { if (ix_kind != d.index) { vkCmdBindIndexBuffer(cb, ring.b, 0, d.index == 2 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32); ix_kind = d.index; } vkCmdDrawIndexedIndirect(cb, ring.b, d.indirect, 1, 20); } } else
+#endif
         if (!d.index) vkCmdDraw(cb, d.count, 1, d.first, 0);
         else { if (ix_kind != d.index) { vkCmdBindIndexBuffer(cb, ring.b, 0, d.index == 2 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32); ix_kind = d.index; } vkCmdDrawIndexed(cb, d.count, 1, d.index_off / d.index, 0, 0); }
         break; }
@@ -423,6 +436,17 @@ static void record(Batch& b) {
     chores_run(b); chores_wait(b);
     VKC(vkResetCommandPool(vk.dev, b.pool, 0)); VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO }; bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     VkCommandBuffer cb = b.pre_cb; VKC(vkBeginCommandBuffer(cb, &bi)); if (b.query_count) vkCmdResetQueryPool(cb, b.queries, 0, b.query_count); vkCmdResetQueryPool(cb, b.times, 0, marks_on ? MARKS : 2); b.marks.clear(); vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, b.times, 0);
+#if defined(__APPLE__) // the batch's part of the ring, from the stage to graphics memory, before anything reads it
+    if (static const bool count = getenv("KZ_COPY_LOG") != nullptr; count) { // KZ_COPY_LOG=1: what crosses PCIe a second (docs/MACOS.md)
+        static u64 ring_bytes, vertex_bytes, t0; ring_bytes += b.ring_end - b.ring_begin; vertex_bytes += b.vring_end - b.vring_begin; LARGE_INTEGER q; QueryPerformanceCounter(&q);
+        if (!t0) t0 = (u64)q.QuadPart; if ((u64)q.QuadPart - t0 >= 1000000000ull) { kz_log("gpu: copied in 1 s: ring %.1f MB, vertices %.1f MB", ring_bytes / 1e6, vertex_bytes / 1e6); ring_bytes = vertex_bytes = 0; t0 = (u64)q.QuadPart; }
+    }
+    if (b.ring_end != b.ring_begin) {
+        for (u64 at = b.ring_begin; at < b.ring_end;) { const u64 o = at % RING_SIZE, n = std::min(b.ring_end - at, RING_SIZE - o); VkBufferCopy c{ o, o, n }; vkCmdCopyBuffer(cb, rstage.b, ring.b, 1, &c); at += n; }
+        VkMemoryBarrier m{ VK_STRUCTURE_TYPE_MEMORY_BARRIER }; m.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; m.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_UNIFORM_READ_BIT | VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &m, 0, nullptr, 0, nullptr);
+    }
+#endif
     // Uploads run beside the pixels of earlier batches. Waiting for those at the start of every batch, 18 times a frame, left the GPU without work for a fifth of its time; what is
     // written here is not in use any more, except where marked.
     if (!b.uploads.empty()) {
@@ -575,7 +599,12 @@ void vk_init(const InitOptions& o) {
         VkFenceCreateInfo fi{ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO }; VKC(vkCreateFence(vk.dev, &fi, nullptr, &b.fence)); VkQueryPoolCreateInfo qp{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO }; qp.queryType = VK_QUERY_TYPE_OCCLUSION; qp.queryCount = QUERIES_PER_BATCH; VKC(vkCreateQueryPool(vk.dev, &qp, nullptr, &b.queries)); { VkQueryPoolCreateInfo tq{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO }; tq.queryType = VK_QUERY_TYPE_TIMESTAMP; tq.queryCount = marks_on ? MARKS : 2; VKC(vkCreateQueryPool(vk.dev, &tq, nullptr, &b.times)); }
     }
     VkSemaphoreCreateInfo si{ VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO }; for (auto& s : sem_acquire) VKC(vkCreateSemaphore(vk.dev, &si, nullptr, &s));
+#if defined(__APPLE__)
+    vmem_ring_base = MIRROR_SIZE; ring = buffer_create(RING_SIZE + UBO_SLACK, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
+    rstage = buffer_create(RING_SIZE + UBO_SLACK, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true);
+#else
     vmem_ring_base = MIRROR_SIZE; ring = buffer_create(RING_SIZE + UBO_SLACK, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true);
+#endif
     vstage = buffer_create(VRING_SIZE, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true); vmem = buffer_create(MIRROR_SIZE + VRING_SIZE, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false);
 
     auto layout = [](std::vector<VkDescriptorSetLayoutBinding> b) { VkDescriptorSetLayoutCreateInfo ci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO }; ci.bindingCount = (u32)b.size(); ci.pBindings = b.data(); VkDescriptorSetLayout l; VKC(vkCreateDescriptorSetLayout(vk.dev, &ci, nullptr, &l)); return l; };

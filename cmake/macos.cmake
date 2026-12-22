@@ -58,7 +58,11 @@ foreach(f ${KZ_WINDOWS_ONLY})
   list(REMOVE_ITEM RUNTIME_SRC ${CMAKE_SOURCE_DIR}/runtime/src/${f}.cpp)
 endforeach()
 file(GLOB MAC_SRC CONFIGURE_DEPENDS ${KZ_MAC}/*.cpp ${KZ_MAC}/*.mm)
-add_executable(kz2 ${RUNTIME_SRC} ${MAC_SRC})
+# conditional rendering without the extension (runtime/src/mac/predicate.cpp): its compute shader, as SPIR-V words
+add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/gpu/mac_predicate.inc DEPENDS ${KZ_MAC}/predicate.comp
+  COMMAND ${GLSLC} --target-env=vulkan1.1 -O -mfmt=c ${KZ_MAC}/predicate.comp -o ${CMAKE_BINARY_DIR}/gpu/mac_predicate.inc VERBATIM)
+add_executable(kz2 ${RUNTIME_SRC} ${MAC_SRC} ${CMAKE_BINARY_DIR}/gpu/mac_predicate.inc)
+target_include_directories(kz2 PRIVATE ${CMAKE_BINARY_DIR}/gpu)
 target_compile_options(kz2 PRIVATE ${KZ_RT_OPTS})
 target_link_libraries(kz2 PRIVATE kz_gpu kz_ppu kz_spu
   "-framework CoreFoundation" "-framework CoreText" "-framework CoreGraphics" "-framework VideoToolbox" "-framework CoreMedia"

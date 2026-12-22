@@ -2,7 +2,6 @@
 // are all platform. Each either does the same with macOS means or says plainly that it is not there yet; none pretends.
 #include "app.h"
 #include "../dialogs.h"
-#include "../display_sync.h"
 #include "../game_build.h"
 #include "../launcher.h"
 #include "../runtime.h"
@@ -33,21 +32,7 @@ void dialog_text_abort() {}
 bool kz_mac_trash(const char* path); // trash.mm
 bool recycle(const std::filesystem::path& p) { return kz_mac_trash(p.c_str()); }
 
-// ---- display_sync.cpp: the window's display mode through SDL, looked up on the main thread once a second. Following the display's own
-// refresh (display_wait) is not ported yet: false, so gcm.cpp keeps to its timer, as on a Windows system without the driver's call.
-static std::atomic<int> mode_w{ 0 }, mode_h{ 0 }; static std::atomic<float> mode_hz{ 0 };
-static void look() {
-    static std::atomic<uint64_t> next{ 0 }; const uint64_t now = GetTickCount64(); if (now < next) return; next = now + 1000;
-    kz_mac::run_on_main([](void*) {
-        SDL_Window* w = (SDL_Window*)kz_mac::sdl_window(); const SDL_DisplayID d = w ? SDL_GetDisplayForWindow(w) : SDL_GetPrimaryDisplay();
-        if (const SDL_DisplayMode* m = d ? SDL_GetCurrentDisplayMode(d) : nullptr) { mode_w = (int)(m->w * m->pixel_density); mode_h = (int)(m->h * m->pixel_density); mode_hz = m->refresh_rate; }
-    }, nullptr);
-}
-void display_window(void*) { look(); }
-void display_size(int& w, int& h) { look(); w = mode_w; h = mode_h; }
-double display_hz() { look(); return mode_hz; }
-double display_follow(bool* sync) { look(); if (sync) *sync = false; return mode_hz; }
-bool display_wait() { return false; }
+// ---- display_sync.cpp: runtime/src/mac/display_link.mm
 
 // ---- launcher.cpp: not on macOS yet. kz2 starts with the EBOOT's path instead (docs/MACOS.md, "How to run").
 LaunchChoice launcher_run(bool) {
