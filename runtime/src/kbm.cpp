@@ -23,6 +23,11 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#if defined(__APPLE__)
+#include "mac/app.h"
+#include "mac/keys.h"
+#include <SDL3/SDL.h>
+#endif
 
 // ---- what can be bound. `fn` are the engine's own actions (its EDeviceFunction), which its code asks for one by one.
 const ActInfo kbm_actions[A_COUNT] = {
@@ -61,7 +66,11 @@ std::string kbm_key_name(int k) {
     if (!k) return "-"; for (auto& n : key_names) if (n.key == k) { // those a keyboard shows as a word or a sign are named in the game's language
         if (k >= KEY_MOUSE1 && k <= KEY_MOUSE5) return std::string(tr("MOUSE")) + " " + std::to_string(k - KEY_MOUSE1 + 1);
         return k == 0x39 || k == 0x148 || k == 0x14B || k == 0x14D || k == 0x150 || k == KEY_WHEEL_UP || k == KEY_WHEEL_DOWN ? tr(n.shown) : n.shown; }
+#if defined(__APPLE__) // the layout's own character for this key (runtime/src/mac/keys.cpp), as MapVirtualKeyW gives it on Windows
+    if (k < 0x100) { std::string c = kz_mac::key_char(k); if (!c.empty()) return c; if (k < (int)sizeof us_keys - 1 && us_keys[k]) return std::string(1, (char)toupper(us_keys[k])); }
+#else
     if (k < 0x100) { UINT c = MapVirtualKeyW(MapVirtualKeyW(k, MAPVK_VSC_TO_VK), MAPVK_VK_TO_CHAR) & 0x7FFF; if (c > 32 && c < 127) return std::string(1, (char)c); if (c >= 0xA1 && c < 0x250) { char b[3] = { (char)(0xC0 | c >> 6), (char)(0x80 | (c & 63)) }; return b; } /* the umlauts and accents of other layouts */ if (k < (int)sizeof us_keys - 1 && us_keys[k]) return std::string(1, (char)toupper(us_keys[k])); }
+#endif
     char b[16]; snprintf(b, 16, "KEY %02X", k); return b;
 }
 
@@ -676,6 +685,7 @@ HOOK(002DC278) { // (text being laid out, attributes). With an Xbox controller t
     for (wchar_t c : L"[" + text_wide(t.c_str()) + L"]") guest(ctx, base, sub_00517398, text, (u32)c); ctx.r[3] = 1;
 }
 
+#if !defined(__APPLE__)
 // ---- window
 namespace rsx { extern bool (*kz_window_message)(void* window, unsigned message, u64 w, s64 l, s64* result); } // gpu/vk.cpp
 static bool captured; static HCURSOR own_cursor;
@@ -726,6 +736,45 @@ static bool on_message(void* window, unsigned m, u64 w, s64 l, s64* result) {
     }
     return false;
 }
+
+#else
+// ---- window (macOS): SDL events from the main thread (runtime/src/mac/app.cpp), turned into what raw input gives on Windows: scan codes
+// (mac/keys.cpp), mouse counts, buttons 1-5 and wheel notches. A thread of its own does what WM_TIMER does there: every 15 ms the
+// prompts, and the mouse held by the window while the game is played (relative mode), the cursor shown only over menus.
+// Open: macOS's relative motion is the accelerated pointer's, not raw counts (docs/MACOS.md); the game's own cursor shape (make_cursor).
+static std::atomic<bool> captured{ false }, focused{ true };
+static void on_sdl(const void* p) {
+    const SDL_Event& e = *(const SDL_Event*)p;
+    switch (e.type) {
+    case SDL_EVENT_MOUSE_MOTION: {
+        static float rx, ry; rx += e.motion.xrel; ry += e.motion.yrel; const int x = (int)rx, y = (int)ry; rx -= (float)x; ry -= (float)y; mouse_event(x, y);
+        if (captured) break; SDL_Window* w = (SDL_Window*)kz_mac::sdl_window(); if (!w) break;
+        int iw = 0, ih = 0; SDL_GetWindowSize(w, &iw, &ih); // points, as the event's position
+        const float ww = (float)iw, wh = (float)ih, shape = picture_shape(), pw = std::min(ww, wh * shape), k = std::min(pw / 1280, pw / shape / 720); if (k <= 0) break; // as WM_MOUSEMOVE on Windows
+        const float cx = (e.motion.x - (ww - 1280 * k) / 2) / k, cy = (e.motion.y - (wh - 720 * k) / 2) / k; if (cx != cursor_x || cy != cursor_y) { cursor_x = cx; cursor_y = cy; cursor_moves++; }
+        break; }
+    case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: {
+        static const int order[6] = { -1, 0, 2, 1, 3, 4 }; // SDL: left, middle, right, X1, X2; raw input: left, right, middle, 4, 5
+        if (e.button.button < 6 && order[e.button.button] >= 0) key_event(KEY_MOUSE1 + order[e.button.button], e.type == SDL_EVENT_MOUSE_BUTTON_DOWN); break; }
+    case SDL_EVENT_MOUSE_WHEEL: { // one notch is 1; "natural" scrolling turned back, so that the wheel's own up is up
+        static float rest; rest += e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y;
+        for (; rest >= 1; rest -= 1) key_event(KEY_WHEEL_UP, true); for (; rest <= -1; rest += 1) key_event(KEY_WHEEL_DOWN, true); break; }
+    case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: if (const int k = kz_mac::ps2_from_sdl(e.key.scancode)) key_event(k, e.type == SDL_EVENT_KEY_DOWN); break;
+    case SDL_EVENT_WINDOW_FOCUS_LOST: focused = false; release_all(); break;
+    case SDL_EVENT_WINDOW_FOCUS_GAINED: focused = true; break;
+    default: break;
+    }
+}
+static void mac_timer() {
+    SetThreadDescription(GetCurrentThread(), L"keyboard and mouse");
+    for (int shown = -1;; Sleep(15)) {
+        prompts_poll(); const bool want = focused && in_game(); const int show = !want && menu_visible() ? 1 : 0;
+        if (want == captured && show == shown) continue; captured = want; shown = show;
+        struct S { bool rel, show; } st{ want, show != 0 };
+        kz_mac::run_on_main([](void* p) { const S& s = *(const S*)p; SDL_Window* w = (SDL_Window*)kz_mac::sdl_window(); if (!w) return; SDL_SetWindowRelativeMouseMode(w, s.rel); if (!s.rel) { if (s.show) SDL_ShowCursor(); else SDL_HideCursor(); } }, &st);
+    }
+}
+#endif
 
 // ---- scripts for tests without a window. KZ_KBM="12:w~2,14:mouse1,15:look/400/0~1": keys held from a time on, the mouse moving by so many counts per second.
 // KZ_KBM_LIVE=file: the words in the file hold as long as they stand there ("w lshift look/100/0").
@@ -803,7 +852,11 @@ void kbm_init() {
     hook(0x4776E8, entry_drawn); hook(0x49FD48, legend_drawn); hook(0x47E358, slider_drawn); hook(0x478BD8, label_drawn); hook(0x47BA48, image_drawn); hook(0x127368, valve_controller); hook(0xB12268, menu_buttons); spawn_map_orig = kz_func_table[(0x2DFAF8 - kz_text_begin) / 4]; hook(0x2DFAF8, spawn_map_drawn);
     { int n = 0; for (auto [a, f] : { std::pair<u32, PPUFunc*>{ 0x1774E0, aim_soldier }, { 0x1017E0, aim_mounted }, { 0x14DC88, aim_vehicle<2> }, { 0x1502C8, aim_vehicle<3> }, { 0x22C7E8, aim_vehicle<4> }, { 0xBF250, tank_camera } }) { aim_orig[n++] = kz_func_table[(a - kz_text_begin) / 4]; hook(a, f); }
       const u32 a = 0x19AB7C; if (!kz_func_table[(a - kz_text_begin) / 4] && !kz_func_table[(a + 4 - kz_text_begin) / 4]) { hook(a, no_shape); hook(a + 4, no_time); aim_none = svc_alloc(16, 16); st32(P(aim_none), a); st32(P(aim_none + 8), a + 4); } } // inside a function, where none begins
+#if defined(__APPLE__)
+    controls_load(); kz_mac::add_event_listener(on_sdl); std::thread(mac_timer).detach();
+#else
     controls_load(); rsx::kz_window_message = on_message;
     if (getenv("KZ_CURSOR_OUT")) make_cursor(128);
+#endif
     if (getenv("KZ_KBM") || getenv("KZ_KBM_LIVE")) std::thread(script_main).detach();
 }

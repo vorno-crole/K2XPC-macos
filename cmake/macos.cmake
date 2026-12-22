@@ -7,6 +7,7 @@ if(NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
   message(FATAL_ERROR "the macOS build is for Intel Macs (x86_64); this is ${CMAKE_SYSTEM_PROCESSOR}")
 endif()
 set(CMAKE_OSX_DEPLOYMENT_TARGET 14.4) # os_sync_wait_on_address
+enable_language(OBJCXX) # runtime/src/mac/*.mm
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(KZ_MAC ${CMAKE_SOURCE_DIR}/runtime/src/mac)
 find_program(GLSLC glslc REQUIRED)
@@ -35,8 +36,9 @@ target_compile_definitions(kz_spu PRIVATE KZ_GAME_DLL)
 target_compile_options(kz_spu PRIVATE ${KZ_GAME_OPTS} -frounding-math -fdenormal-fp-math=preserve-sign)
 
 # ---- runtime. Windows-only files are left out; runtime/src/mac has their macOS versions.
-set(KZ_WINDOWS_ONLY launcher dialogs updater sampler profile input ds4 kbm h264 audio_out display_sync font game_build)
-set(KZ_WINDOWS_ONLY_GPU counter pause_screen icons)
+# (kbm, input and font stay: they register PS3 library functions and hold game hooks; their input and glyph sources have macOS branches)
+set(KZ_WINDOWS_ONLY launcher dialogs updater sampler profile ds4 display_sync game_build)
+set(KZ_WINDOWS_ONLY_GPU) # counter, pause_screen and icons draw their text through runtime/src/mac/canvas on macOS
 set(KZ_RT_OPTS -O2 -fexceptions -include ${KZ_MAC}/msvc.h -Wno-format -Wno-unused-result -Wno-deprecated-declarations -Wno-unknown-pragmas)
 file(GLOB GPU_SRC CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/runtime/src/gpu/*.cpp)
 foreach(f ${KZ_WINDOWS_ONLY_GPU})

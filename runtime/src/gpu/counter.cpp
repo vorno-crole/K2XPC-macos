@@ -3,9 +3,13 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#if defined(__APPLE__)
+#include "../mac/canvas.h"
+#else
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wincodec.h>
+#endif
 #include "counter.h"
 #include "memory.h"
 #include "pipeline.h"
@@ -39,6 +43,26 @@ static void draw_panel(int mode, u32 lines) {
     if (newer && now - newer > 1000000000ull) fps = avg = 0; // standing still (a pause)
 
     const float u = std::max(lines, 360u) / 1080.f; const bool full = mode == 2; const u32 w = (u32)std::lround((full ? 236 : 132) * u), h = (u32)std::lround((full ? 104 : 50) * u);
+#if defined(__APPLE__)
+    // macOS: the same panel through runtime/src/mac/canvas. Bahnschrift Condensed is a Windows font; Avenir Next Condensed stands in.
+    kz_mac::Canvas cv(w, h); const kz_mac::Font big{ "Avenir Next Condensed", 34 * u, false }, label{ "Avenir Next Condensed", 13 * u, true };
+    auto box = [&](float x0, float y0, float x1, float y1, u32 rgb, float a) { cv.fill(x0, y0, x1, y1, rgb, a); };
+    auto text = [&](const std::string& s, const kz_mac::Font& f, float x, float y, float x1, u32 rgb, kz_mac::Align al) { cv.text(s, f, x, y, x1, rgb, al); };
+    auto num = [](double v, int digits) { char t[32]; snprintf(t, 32, "%.*f", digits, v); return std::string(t); };
+    const u32 WHITE = 0xE8E8E2, GREY = 0x96968F, RED = 0xB21C16; using kz_mac::Align;
+    box(0, 0, (float)w, (float)h, 0x0A0B0C, 0.62f); box(0, 0, 40 * u, 2.5f * u, RED, 1); box(0, 2.5f * u, (float)w, 3.5f * u, 0x5A5A55, 0.35f);
+    text(fps ? num(fps, 0) : "--", big, 6 * u, 5 * u, 74 * u, WHITE, Align::RIGHT);
+    text("FPS", label, 80 * u, 11 * u, 130 * u, GREY, Align::LEFT);
+    text(avg ? num(avg, 1) + " MS" : "-- MS", label, 80 * u, 27 * u, 130 * u, WHITE, Align::LEFT);
+    if (full) {
+        text("1% LOW", label, 136 * u, 11 * u, 188 * u, GREY, Align::LEFT); text(low ? num(low, 0) : "--", label, 180 * u, 11 * u, 228 * u, WHITE, Align::RIGHT);
+        text("MAX", label, 136 * u, 27 * u, 188 * u, GREY, Align::LEFT); text(worst ? num(worst, 1) + " MS" : "--", label, 170 * u, 27 * u, 228 * u, WHITE, Align::RIGHT);
+        const float gx0 = 8 * u, gx1 = w - 8 * u, gy0 = 52 * u, gy1 = h - 8 * u; box(gx0, gy0, gx1, gy1, 0x000000, 0.35f); box(gx0, gy0 + (gy1 - gy0) / 2 - 0.5f * u, gx1, gy0 + (gy1 - gy0) / 2 + 0.5f * u, 0x5A5A55, 0.6f);
+        const float bar = 2 * u; const u32 bars = (u32)((gx1 - gx0) / bar); const double top = std::max(2 * med, 1.0);
+        for (u32 k = 0; k < bars && k < ms.size(); k++) { const double m = ms[k]; const float x1 = gx1 - k * bar, hgt = (float)std::min(m / top, 1.0) * (gy1 - gy0); const bool spike = m > 1.5 * med; box(x1 - bar + 0.5f * u, gy1 - hgt, x1, gy1, spike ? RED : 0xCDCDC8, spike ? 1.f : 0.8f); }
+    }
+    Panel p; p.w = w; p.h = h; p.px.assign(cv.bits(), cv.bits() + (size_t)w * h * 4);
+#else
     static Com<IWICImagingFactory> wic; static Com<ID2D1Factory> d2d; static Com<IDWriteFactory> dw; static Com<IDWriteTextFormat> big, label; static float made_for = 0;
     if (!wic.p) { CoInitializeEx(nullptr, COINIT_MULTITHREADED); CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(wic.put())); D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.put()); DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)dw.put()); }
     if (!wic.p || !d2d.p || !dw.p) return;
@@ -71,6 +95,7 @@ static void draw_panel(int mode, u32 lines) {
     }
     if (FAILED(rt->EndDraw())) return;
     Panel p; p.w = w; p.h = h; p.px.resize((size_t)w * h * 4); WICRect r{ 0, 0, (INT)w, (INT)h }; if (FAILED(bm->CopyPixels(&r, w * 4, (UINT)p.px.size(), p.px.data()))) return;
+#endif
     std::lock_guard g(panel_lock); p.serial = panel.serial + 1; panel = std::move(p);
 }
 static void painter() {

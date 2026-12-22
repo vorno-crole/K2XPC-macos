@@ -7,6 +7,9 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#if defined(__APPLE__)
+#include "../mac/canvas.h"
+#endif
 #include <atomic>
 #include <cstring>
 #include <string>
@@ -18,6 +21,37 @@ Image* shown_image = nullptr; VkRect2D shown_rect{}; // the frame last sent to t
 static std::atomic<int> wanted{ 0 }; static std::atomic<bool> keys{ false }; static std::atomic<float> progress{ 0 }; // wanted: 1 the menu, 2 LOADING
 static Image* screen = nullptr; static u64 last_ns = 0;
 
+#if defined(__APPLE__)
+// macOS: the same picture through runtime/src/mac/canvas (Core Text and Core Graphics in place of GDI)
+static std::vector<u8> compose(u32& w, u32& h, int state = 1, float done = 0) { // BGRA, top row first; state 2: LOADING, its bar at done
+    const VkRect2D r = shown_rect; const u32 sw = r.extent.width, sh = r.extent.height; h = std::min(sh ? sh : 720u, 1080u); w = sh ? (u32)((u64)sw * h / sh) : 1280;
+    std::vector<u8> out((size_t)w * h * 4, 0); kz_mac::Canvas cv(w, h); u8* bits = cv.bits();
+    if (state == 1 && shown_image && (shown_image->fmt == VK_FORMAT_B8G8R8A8_UNORM || shown_image->fmt == VK_FORMAT_B8G8R8A8_SRGB)) { // the frame, scaled down and darkened
+        std::vector<u8> px = image_read(shown_image, 4); const u32 iw = shown_image->w;
+        for (u32 y = 0; y < h; y++) for (u32 x = 0; x < w; x++) { const u8* s = &px[((size_t)(y * sh / h) * iw + x * sw / w) * 4]; u8* d = bits + ((size_t)y * w + x) * 4; for (int c = 0; c < 3; c++) d[c] = (u8)(s[c] * 3 / 10); d[3] = 255; }
+    }
+    const int u = (int)h / 72; // one unit is 10 lines of a 720-line picture
+    auto text = [&](const std::string& t, int y, int px, bool bold, u32 rgb) { cv.text(t, { "Arial", (float)px, bold }, 0, (float)y, (float)w, rgb, kz_mac::Align::CENTER); };
+    auto say = [](const char* t) { return std::string(tr(t)); }; const std::string back = keys ? "[ESC] " : pad_xbox_prompts() ? "[MENU] " : "[START] ";
+    const int mid = (int)h / 2; const u32 RED = 0xAA1814;
+    cv.fill(0, (float)(mid - 9 * u), (float)w, (float)(mid + 9 * u), 0x0E0E0E); cv.fill(0, (float)(mid - 9 * u), (float)w, (float)(mid - 9 * u + u / 3 + 1), RED);
+    const float sl = (float)w / 2 - 14 * u, st = (float)(mid - u / 2), sr = (float)w / 2 + 14 * u, sb = (float)(mid + 3 * u);
+    if (state == 2) { // the game is not ready to skip: a bar fills until it is
+        text(say("LOADING"), mid - 7 * u, 4 * u, true, 0xE1E1DC);
+        cv.fill(sl, st, sr, sb, 0x222220); cv.fill(sl, st, sl + (sr - sl) * std::min(std::max(done, 0.f), 1.f), sb, RED);
+        text(say("SKIP"), mid, 2 * u + u / 2, true, 0x969692);
+        text(back + say("BACK TO THE FILM"), mid + 5 * u, 2 * u - u / 4, false, 0xAAAAA5);
+    } else {
+        text(say("PAUSED"), mid - 7 * u, 4 * u, true, 0xE1E1DC);
+        cv.fill(sl, st, sr, sb, 0x464642); cv.fill(sl, st, sl + u / 2, sb, RED);
+        text(say("SKIP"), mid, 2 * u + u / 2, true, 0xFFFFFF);
+        text(std::string(keys ? "[ENTER] " : pad_xbox_prompts() ? "[A] " : "[X] ") + say("SKIP") + "      " + back + say("RESUME"), mid + 5 * u, 2 * u - u / 4, false, 0xAAAAA5);
+    }
+    for (size_t i = 0; i < out.size(); i += 4) { memcpy(&out[i], bits + i, 3); out[i + 3] = 255; }
+    if (const char* e = getenv("KZ_PAUSE_OUT")) if (FILE* f = fopen((std::string(e) + (state == 2 ? "_loading" : "_paused")).c_str(), "wb")) { fwrite(&w, 4, 1, f); fwrite(&h, 4, 1, f); fwrite(out.data(), 1, out.size(), f); fclose(f); } // tests
+    return out;
+}
+#else
 static std::vector<u8> compose(u32& w, u32& h, int state = 1, float done = 0) { // BGRA, top row first; state 2: LOADING, its bar at done
     const VkRect2D r = shown_rect; const u32 sw = r.extent.width, sh = r.extent.height; h = std::min(sh ? sh : 720u, 1080u); w = sh ? (u32)((u64)sw * h / sh) : 1280;
     std::vector<u8> out((size_t)w * h * 4, 0);
@@ -51,6 +85,7 @@ static std::vector<u8> compose(u32& w, u32& h, int state = 1, float done = 0) { 
     if (const char* e = getenv("KZ_PAUSE_OUT")) if (FILE* f = fopen((std::string(e) + (state == 2 ? "_loading" : "_paused")).c_str(), "wb")) { fwrite(&w, 4, 1, f); fwrite(&h, 4, 1, f); fwrite(out.data(), 1, out.size(), f); fclose(f); } // tests
     SelectObject(dc, old); DeleteObject(bm); DeleteDC(dc); return out;
 }
+#endif
 // LOADING (state 2): the game runs on, so its frames come as always; each is replaced here, in the flip itself (backend_flip), by the menu,
 // as the idle tick must not end the passes of a running game. The picture is made again as the bar moves (every half second).
 static Image* loading = nullptr; static int loading_step = -1;

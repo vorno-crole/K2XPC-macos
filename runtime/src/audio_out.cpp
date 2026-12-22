@@ -5,9 +5,15 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#if defined(__APPLE__)
+#include <AudioToolbox/AudioToolbox.h>
+#include <CoreAudio/CoreAudio.h>
+#include <pthread/qos.h>
+#else
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <avrt.h>
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -60,6 +66,61 @@ double BlockClock::advance(double buffered, double target) {
     next += p; return p;
 }
 
+#if defined(__APPLE__)
+// ---- device (macOS): the default output unit of Core Audio pulls from a ring that the block thread below fills, as WASAPI's buffer is
+// filled on Windows: "padding" is what waits in the ring, "period" the device's I/O buffer. The callback runs on Core Audio's real-time
+// thread, so the ring is lock-free (one writer, one reader). The unit follows the system's default output by itself; a change of device
+// reopens it, for its channel count.
+static std::atomic<bool> device_changed{ false };
+static AudioObjectID default_output() { AudioObjectID d = 0; UInt32 n = sizeof d; AudioObjectPropertyAddress a{ kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain }; return AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, 0, nullptr, &n, &d) == noErr ? d : 0; }
+static int device_channels(AudioObjectID d) {
+    AudioObjectPropertyAddress a{ kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain }; UInt32 n = 0;
+    if (!d || AudioObjectGetPropertyDataSize(d, &a, 0, nullptr, &n) != noErr || !n) return 0; std::vector<uint8_t> b(n); auto* l = (AudioBufferList*)b.data();
+    if (AudioObjectGetPropertyData(d, &a, 0, nullptr, &n, l) != noErr) return 0; int ch = 0; for (UInt32 i = 0; i < l->mNumberBuffers; i++) ch += (int)l->mBuffers[i].mNumberChannels; return ch;
+}
+static UInt32 device_u32(AudioObjectID d, AudioObjectPropertySelector s) { UInt32 v = 0, n = sizeof v; AudioObjectPropertyAddress a{ s, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain }; AudioObjectGetPropertyData(d, &a, 0, nullptr, &n, &v); return v; }
+struct MacClient {
+    AudioComponentInstance unit = nullptr; std::vector<float> ring; UInt32 frames = 0; int ch = 2; std::atomic<uint64_t> written{ 0 }, read{ 0 };
+    HRESULT Start() { return AudioOutputUnitStart(unit) == noErr ? S_OK : (HRESULT)0x80004005; }
+    void Stop() { if (unit) AudioOutputUnitStop(unit); }
+    ~MacClient() { if (unit) { AudioOutputUnitStop(unit); AudioUnitUninitialize(unit); AudioComponentInstanceDispose(unit); } }
+    static OSStatus pull(void* me, AudioUnitRenderActionFlags*, const AudioTimeStamp*, UInt32, UInt32 n, AudioBufferList* io) {
+        auto& c = *(MacClient*)me; float* out = (float*)io->mBuffers[0].mData; const uint64_t w = c.written.load(std::memory_order_acquire), r = c.read.load(std::memory_order_relaxed);
+        const UInt32 have = (UInt32)std::min<uint64_t>(w - r, n);
+        for (UInt32 f = 0; f < have; f++) memcpy(out + (size_t)f * c.ch, &c.ring[((r + f) % c.frames) * c.ch], (size_t)c.ch * 4);
+        if (have < n) memset(out + (size_t)have * c.ch, 0, (size_t)(n - have) * c.ch * 4); // ran dry: the block thread sees an empty ring
+        c.read.store(r + have, std::memory_order_release); return noErr;
+    }
+};
+struct Device {
+    MacClient* client = nullptr; UINT32 size = 0; int ch = 2, period = 480; double latency = 0;
+    ~Device() { delete client; }
+    bool open(void*) {
+        delete client; client = nullptr; const AudioObjectID d = default_output(); const int mc = device_channels(d); if (!d || !mc) return false;
+        ch = mc == 1 || mc == 2 || mc == 4 || mc == 6 || mc == 8 ? mc : 2;
+        AudioComponentDescription cd{ kAudioUnitType_Output, kAudioUnitSubType_DefaultOutput, kAudioUnitManufacturer_Apple, 0, 0 }; AudioComponent comp = AudioComponentFindNext(nullptr, &cd); if (!comp) return false;
+        auto* c = new MacClient; c->ch = ch; size = c->frames = RATE / 10; c->ring.assign((size_t)c->frames * ch, 0.0f); // room for 100 ms, as on Windows
+        AudioStreamBasicDescription f{}; f.mSampleRate = RATE; f.mFormatID = kAudioFormatLinearPCM; f.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked; f.mChannelsPerFrame = (UInt32)ch;
+        f.mBitsPerChannel = 32; f.mFramesPerPacket = 1; f.mBytesPerFrame = f.mBytesPerPacket = (UInt32)ch * 4; AURenderCallbackStruct cb{ MacClient::pull, c };
+        if (AudioComponentInstanceNew(comp, &c->unit) != noErr || AudioUnitSetProperty(c->unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &f, sizeof f) != noErr ||
+            AudioUnitSetProperty(c->unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &cb, sizeof cb) != noErr || AudioUnitInitialize(c->unit) != noErr) { delete c; return false; }
+        client = c; const double rate = std::max(1.0, [&] { Float64 r = 0; UInt32 n = sizeof r; AudioObjectPropertyAddress a{ kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain }; AudioObjectGetPropertyData(d, &a, 0, nullptr, &n, &r); return (double)r; }());
+        const UInt32 buf = device_u32(d, kAudioDevicePropertyBufferFrameSize), lat = device_u32(d, kAudioDevicePropertyLatency), safety = device_u32(d, kAudioDevicePropertySafetyOffset);
+        period = (int)std::lround(buf * RATE / rate); if (period < 64) period = 480; latency = (buf + lat + safety) / rate;
+        kz_log("audio: %d channels (device %d at %.0f Hz), I/O buffer %.1f ms, device latency %.1f ms", ch, mc, rate, buf * 1e3 / rate, latency * 1e3); return true;
+    }
+    bool padding(UINT32& p) { if (!client) return false; p = (UINT32)(client->written.load(std::memory_order_relaxed) - client->read.load(std::memory_order_acquire)); return true; }
+    bool write(const float* s, UINT32 n) {
+        if (!client) return false; MacClient& c = *client; const uint64_t w = c.written.load(std::memory_order_relaxed); if (w + n - c.read.load(std::memory_order_acquire) > c.frames) return false;
+        for (UINT32 f = 0; f < n; f++) { float* d = &c.ring[((w + f) % c.frames) * c.ch]; if (s) memcpy(d, s + (size_t)f * c.ch, (size_t)c.ch * 4); else memset(d, 0, (size_t)c.ch * 4); }
+        c.written.store(w + n, std::memory_order_release); return true;
+    }
+};
+int audio_device_channels() {
+    if (static const char* e = getenv("KZ_AUDIO_CHANNELS"); e) return atoi(e) >= 8 ? 8 : atoi(e) >= 6 ? 6 : 2; // tests: what the game is told, whatever the device has
+    const int ch = device_channels(default_output()); return ch >= 8 ? 8 : ch >= 6 ? 6 : 2;
+}
+#else
 // ---- device
 template <class T> struct Com { T* p = nullptr; ~Com() { reset(); } void reset() { if (p) p->Release(); p = nullptr; } T* operator->() { return p; } T** put() { reset(); return &p; } explicit operator bool() const { return p; } };
 static std::atomic<bool> device_changed{ false };
@@ -99,18 +160,28 @@ int audio_device_channels() {
     return ch >= 8 ? 8 : ch >= 6 ? 6 : 2;
 }
 
+#endif
 static std::atomic<int> cfg_ch{ 2 }; static std::atomic<Downmix> cfg_dm{ Downmix::none }; static std::atomic<bool> running{ false };
 static std::thread worker; static std::mutex stat_lock; static AudioOutStats stats;
 void audio_out_config(int c, Downmix d) { cfg_ch = c; cfg_dm = d; }
 AudioOutStats audio_out_stats() { std::lock_guard g(stat_lock); return stats; }
 
 static void audio_main(std::function<void(float*, double)> render) {
+#if defined(__APPLE__)
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0); SetThreadDescription(GetCurrentThread(), L"audio out");
+    static bool listening; if (!listening) { listening = true; AudioObjectPropertyAddress a{ kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain }; AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &a, nullptr, ^(UInt32, const AudioObjectPropertyAddress*) { device_changed = true; }); }
+#else
     CoInitializeEx(nullptr, COINIT_MULTITHREADED); DWORD task = 0; HANDLE mm = AvSetMmThreadCharacteristicsW(L"Pro Audio", &task);
+#endif
     HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS); if (!timer) timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
     LARGE_INTEGER qf; QueryPerformanceFrequency(&qf); auto now = [&] { LARGE_INTEGER t; QueryPerformanceCounter(&t); return (double)t.QuadPart / qf.QuadPart; };
     const char* me = getenv("KZ_MUTE"); bool mute = me && *me == '1'; if (mute) kz_log("audio: muted by KZ_MUTE=1");
     const char* df = getenv("KZ_AUDIO_DUMP"); FILE* dump = df ? fopen(df, "wb") : nullptr; if (df) kz_log("audio: writing the 8-channel mix to %s (32-bit float, 48 kHz)", df);
+#if defined(__APPLE__)
+    { struct { void* p = nullptr; explicit operator bool() const { return true; } } en; // no enumerator on macOS: the default output unit follows the system
+#else
     { Com<IMMDeviceEnumerator> en; Notify note; CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void**)en.put()); if (en) en->RegisterEndpointNotificationCallback(&note);
+#endif
     Device dev; bool have = false; double retry = 0; int reserve = 192; Limiter lim; BlockClock clock; AudioOutStats st{}; std::vector<float> bus(BLOCK * BUS), out(BLOCK * BUS); clock.start(now());
     while (running) {
         double t = now(); UINT32 opened = 0;
@@ -132,8 +203,13 @@ static void audio_main(std::function<void(float*, double)> render) {
         double p = clock.advance(have ? pad + BLOCK : target, target); st.blocks++;
         st.level = clock.level; st.target = target; st.period_ppm = (p * RATE / BLOCK - 1) * 1e6; st.channels = dev.ch; st.engine_period = dev.period; st.device = have; { std::lock_guard g(stat_lock); stats = st; }
     }
+#if defined(__APPLE__)
+    if (dev.client) dev.client->Stop(); }
+    CloseHandle(timer);
+#else
     if (dev.client) dev.client->Stop(); if (en) en->UnregisterEndpointNotificationCallback(&note); }
     CloseHandle(timer); if (mm) AvRevertMmThreadCharacteristics(mm); CoUninitialize();
+#endif
 }
 void audio_out_start(std::function<void(float*, double)> r) { if (!running.exchange(true)) worker = std::thread(audio_main, std::move(r)); }
 void audio_out_stop() { if (running.exchange(false)) worker.join(); }

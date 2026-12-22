@@ -151,6 +151,7 @@ BOOL ResetEvent(HANDLE h);
 typedef void (*PTIMERAPCROUTINE)(void*, DWORD, DWORD);
 HANDLE CreateWaitableTimerExW(SECURITY_ATTRIBUTES*, LPCWSTR name, DWORD flags, DWORD access);
 BOOL SetWaitableTimer(HANDLE h, const LARGE_INTEGER* due, LONG period, PTIMERAPCROUTINE, void*, BOOL resume);
+inline HANDLE CreateWaitableTimerW(SECURITY_ATTRIBUTES* sa, BOOL manual_reset, LPCWSTR name) { return CreateWaitableTimerExW(sa, name, manual_reset ? CREATE_WAITABLE_TIMER_MANUAL_RESET : 0, TIMER_ALL_ACCESS); }
 
 // ---- threads
 #define STACK_SIZE_PARAM_IS_A_RESERVATION 0x10000u

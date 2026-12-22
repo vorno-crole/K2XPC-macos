@@ -20,6 +20,48 @@ static std::mutex lock; static std::vector<u32> free_slots;
 struct Pt { float x, y; u8 on; };
 struct Glyph { float w, h, bx, by, adv; std::vector<Pt> pts; std::vector<u16> ends; };
 
+#if defined(__APPLE__)
+// macOS: Core Text stands in for GDI. Its outlines are paths of lines, quadratic and (in the OpenType fonts of Japanese, Chinese and
+// Korean) cubic curves; a cubic is split into four quadratics, which at an em of 2048 stays well within a font unit of the curve.
+// Fonts, in order: the system font, Hiragino Sans, Apple SD Gothic Neo, PingFang SC, Apple Symbols.
+#include <CoreText/CoreText.h>
+static bool load_glyph(wchar_t ch, Glyph& g) { // in font units, y up
+    static std::vector<CTFontRef> fonts;
+    if (fonts.empty()) {
+        if (CTFontRef sys = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, EM, nullptr)) fonts.push_back(sys);
+        for (const char* n : { "Hiragino Sans", "Apple SD Gothic Neo", "PingFang SC", "Apple Symbols" }) {
+            CFStringRef name = CFStringCreateWithCString(nullptr, n, kCFStringEncodingUTF8); if (CTFontRef f = CTFontCreateWithName(name, EM, nullptr)) fonts.push_back(f); CFRelease(name);
+        }
+    }
+    const UniChar c = (UniChar)ch;
+    for (CTFontRef f : fonts) {
+        CGGlyph gi = 0; if (!CTFontGetGlyphsForCharacters(f, &c, &gi, 1) || !gi) continue;
+        const CGRect box = CTFontGetBoundingRectsForGlyphs(f, kCTFontOrientationHorizontal, &gi, nullptr, 1); CGSize adv; CTFontGetAdvancesForGlyphs(f, kCTFontOrientationHorizontal, &gi, &adv, 1);
+        g = { (float)box.size.width, (float)box.size.height, (float)box.origin.x, (float)(box.origin.y + box.size.height), (float)adv.width, {}, {} }; // GDI: the box's top left, y up
+        CGPathRef path = CTFontCreatePathForGlyph(f, gi, nullptr); if (!path) return true; // a space: metrics only
+        struct Walk { Glyph* g; size_t first; CGPoint at; }; __block Walk w{ &g, 0, {} }; // __block: the block below changes it
+        auto close = [](Walk& w) { auto& p = w.g->pts; while (p.size() > w.first + 1 && p.back().on && p.back().x == p[w.first].x && p.back().y == p[w.first].y) p.pop_back(); if (p.size() > w.first) w.g->ends.push_back((u16)(p.size() - 1)); w.first = p.size(); };
+        CGPathApplyWithBlock(path, ^(const CGPathElement* e) {
+            auto& p = w.g->pts; const CGPoint* q = e->points;
+            switch (e->type) {
+            case kCGPathElementMoveToPoint: if (p.size() > w.first) close(w); p.push_back({ (float)q[0].x, (float)q[0].y, 1 }); w.at = q[0]; break;
+            case kCGPathElementAddLineToPoint: p.push_back({ (float)q[0].x, (float)q[0].y, 1 }); w.at = q[0]; break;
+            case kCGPathElementAddQuadCurveToPoint: p.push_back({ (float)q[0].x, (float)q[0].y, 0 }); p.push_back({ (float)q[1].x, (float)q[1].y, 1 }); w.at = q[1]; break;
+            case kCGPathElementAddCurveToPoint: { // cubic -> four quadratics: each quarter's control point where its end tangents meet, approximated by the midpoint rule
+                const CGPoint p0 = w.at, p1 = q[0], p2 = q[1], p3 = q[2];
+                auto at = [&](double t) { const double u = 1 - t; return CGPoint{ u * u * u * p0.x + 3 * u * u * t * p1.x + 3 * u * t * t * p2.x + t * t * t * p3.x, u * u * u * p0.y + 3 * u * u * t * p1.y + 3 * u * t * t * p2.y + t * t * t * p3.y }; };
+                for (int i = 0; i < 4; i++) { const double t0 = i / 4.0, t1 = (i + 1) / 4.0; const CGPoint a = at(t0), b = at(t1), m = at((t0 + t1) / 2); // control so that the quadratic passes through m
+                    p.push_back({ (float)(2 * m.x - (a.x + b.x) / 2), (float)(2 * m.y - (a.y + b.y) / 2), 0 }); p.push_back({ (float)b.x, (float)b.y, 1 }); }
+                w.at = p3; break; }
+            case kCGPathElementCloseSubpath: close(w); break;
+            }
+        });
+        if (g.pts.size() > w.first) close(w);
+        CGPathRelease(path); return true;
+    }
+    return false;
+}
+#else
 static bool load_glyph(wchar_t ch, Glyph& g) { // in font units, y up
     static HDC dc = CreateCompatibleDC(nullptr); static std::vector<HFONT> fonts;
     if (fonts.empty()) for (auto n : { L"Segoe UI", L"Yu Gothic UI", L"Malgun Gothic", L"Microsoft YaHei UI", L"Segoe UI Symbol" })
@@ -47,6 +89,7 @@ static bool load_glyph(wchar_t ch, Glyph& g) { // in font units, y up
     }
     return false;
 }
+#endif
 static float rf(u32 a) { return std::bit_cast<float>(ld32(P(a))); }
 static void wf(u32 a, float v) { st32(P(a), std::bit_cast<u32>(v)); }
 static void put_metrics(u32 o, const Glyph& g, float sx, float sy) { // {w, h, horizontal {x, y, advance}, vertical {x, y, advance}}

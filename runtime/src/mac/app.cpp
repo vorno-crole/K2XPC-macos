@@ -6,17 +6,21 @@
 #include <SDL3/SDL_main.h>
 #include <SDL3/SDL_metal.h>
 #include <pthread.h>
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 int kz_main(int argc, char** argv); // main.cpp's main, renamed on macOS
 void kz_log(const char* fmt, ...);
 
 namespace kz_mac {
-void (*on_sdl_event)(const void*) = nullptr;
+// Fixed slots: listeners are added from other threads while the main thread walks them
+static std::atomic<void (*)(const void*)> listener[8]; static std::atomic<int> listener_count;
+void add_event_listener(void (*l)(const void*)) { const int i = listener_count.fetch_add(1); if (i >= 8) { fprintf(stderr, "FATAL: more than 8 event listeners\n"); abort(); } listener[i].store(l, std::memory_order_release); }
 static SDL_Window* win; static SDL_MetalView view; static void* layer; static void (*window_event)(const WindowEvent&); static std::string error;
 const char* last_error() { return error.c_str(); }
 
@@ -39,6 +43,8 @@ void* window_create(const char* title, int w, int h, void (*on_event)(const Wind
     });
     return win;
 }
+void run_on_main(void (*f)(void*), void* arg) { on_main([f, arg] { f(arg); }); }
+void* sdl_window() { return win; }
 void window_fullscreen(bool on) { on_main([on] { if (win) SDL_SetWindowFullscreen(win, on); }); }
 void window_shape(float aspect) {
     on_main([aspect] {
@@ -60,7 +66,7 @@ VkResult vulkan_surface(VkInstance inst, VkSurfaceKHR* out) {
 }
 
 static void handle(const SDL_Event& e) {
-    if (on_sdl_event) on_sdl_event(&e);
+    for (int i = 0, n = std::min(listener_count.load(), 8); i < n; i++) if (auto l = listener[i].load(std::memory_order_acquire)) l(&e);
     switch (e.type) {
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: if (win && e.window.windowID == SDL_GetWindowID(win)) send_size(); break;
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED: case SDL_EVENT_QUIT: if (window_event) window_event({ WindowEvent::CLOSE }); else { fflush(nullptr); _exit(0); } break;
@@ -81,7 +87,7 @@ int main(int argc, char** argv) {
     // MoltenVK encodes Metal on its own queue thread (docs/MACOS.md): set before the driver loads, unless the player chose otherwise
     setenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", "0", 0);
     SDL_SetMainReady();
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) { fprintf(stderr, "FATAL: SDL cannot start: %s\n", SDL_GetError()); return 1; }
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMEPAD)) { fprintf(stderr, "FATAL: SDL cannot start: %s\n", SDL_GetError()); return 1; }
     static Args a{ argc, argv };
     pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 16u << 20); pthread_t t;
     if (pthread_create(&t, &at, [](void*) -> void* { pthread_setname_np("game main"); game_code = kz_main(a.argc, a.argv); game_done = true; SDL_Event q{}; q.type = SDL_EVENT_USER; SDL_PushEvent(&q); return nullptr; }, nullptr)) {

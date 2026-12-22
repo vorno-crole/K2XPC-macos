@@ -13,6 +13,10 @@ void window_shape(float aspect);          // width = height x aspect, within the
 void window_title(const char* s);
 VkResult vulkan_surface(VkInstance inst, VkSurfaceKHR* out); // on the window's CAMetalLayer, through our own Vulkan loader
 const char* last_error();
-// Every SDL event, on the main thread, before the window's own handling: keyboard, mouse and controllers (kbm.cpp, input.cpp)
-extern void (*on_sdl_event)(const void* sdl_event);
+// Every SDL event goes to these on the main thread, before the window's own handling: keyboard, mouse (kbm.cpp) and controllers (pads.cpp).
+// May be called before main() (static initialisers).
+void add_event_listener(void (*listener)(const void* sdl_event));
+// Calls f on the main thread and waits for it (at once when already there).
+void run_on_main(void (*f)(void*), void* arg);
+void* sdl_window(); // the SDL_Window*, or nullptr before window_create
 }

@@ -1,4 +1,73 @@
 #include "h264.h"
+#if defined(__APPLE__)
+// macOS: VideoToolbox in place of Media Foundation. Access units come with start codes (Annex B); VideoToolbox wants the parameter sets
+// as a format description and the other NAL units with 4-byte lengths. Pictures come out in display order (temporal processing), as
+// NV12 in video range, cropped to the stream's display size, each with the tag of its access unit as its presentation time.
+#define Picture KzQuickDrawPicture // VideoToolbox brings in QuickDraw, whose Picture would clash with h264.h's
+#include <VideoToolbox/VideoToolbox.h>
+#undef Picture
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <vector>
+struct H264Decoder::State {
+    VTDecompressionSessionRef session = nullptr; CMVideoFormatDescriptionRef format = nullptr; std::vector<uint8_t> sps, pps; char err[96];
+    std::mutex m; std::vector<Picture> ready; OSStatus failed = noErr;
+    const char* bad(const char* what, OSStatus r) { snprintf(err, sizeof err, "%s failed (%d)", what, (int)r); return err; }
+    ~State() { close(); }
+    void close() { if (session) { VTDecompressionSessionWaitForAsynchronousFrames(session); VTDecompressionSessionInvalidate(session); CFRelease(session); session = nullptr; } if (format) { CFRelease(format); format = nullptr; } }
+    static void done(void* me, void*, OSStatus st, VTDecodeInfoFlags, CVImageBufferRef img, CMTime pts, CMTime) {
+        auto& s = *(State*)me; if (st != noErr || !img) { std::lock_guard g(s.m); if (st != noErr) s.failed = st; return; }
+        CVPixelBufferLockBaseAddress(img, kCVPixelBufferLock_ReadOnly);
+        int w = (int)CVPixelBufferGetWidth(img), h = (int)CVPixelBufferGetHeight(img);
+        if (s.format) { const CGSize d = CMVideoFormatDescriptionGetPresentationDimensions(s.format, false, true); if (d.width > 0 && d.width < w) w = (int)d.width; if (d.height > 0 && d.height < h) h = (int)d.height; } // the stream's cropping
+        Picture pic; pic.width = w; pic.height = h; pic.tag = (uint64_t)pts.value; pic.y.resize((size_t)w * h); const int cw = (w + 1) / 2 * 2, chh = (h + 1) / 2; pic.uv.resize((size_t)cw * chh);
+        const uint8_t* y = (const uint8_t*)CVPixelBufferGetBaseAddressOfPlane(img, 0); const size_t ys = CVPixelBufferGetBytesPerRowOfPlane(img, 0);
+        const uint8_t* uv = (const uint8_t*)CVPixelBufferGetBaseAddressOfPlane(img, 1); const size_t uvs = CVPixelBufferGetBytesPerRowOfPlane(img, 1);
+        for (int i = 0; i < h; i++) memcpy(&pic.y[(size_t)i * w], y + i * ys, (size_t)w); for (int i = 0; i < chh; i++) memcpy(&pic.uv[(size_t)i * cw], uv + i * uvs, (size_t)cw);
+        CVPixelBufferUnlockBaseAddress(img, kCVPixelBufferLock_ReadOnly);
+        std::lock_guard g(s.m); s.ready.push_back(std::move(pic));
+    }
+    const char* make_session() {
+        close(); const uint8_t* sets[2] = { sps.data(), pps.data() }; const size_t sizes[2] = { sps.size(), pps.size() };
+        if (OSStatus r = CMVideoFormatDescriptionCreateFromH264ParameterSets(nullptr, 2, sets, sizes, 4, &format)) return bad("reading the stream's parameter sets", r);
+        const int32_t nv12 = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange; CFNumberRef n = CFNumberCreate(nullptr, kCFNumberSInt32Type, &nv12);
+        const void* k[] = { kCVPixelBufferPixelFormatTypeKey }; const void* v[] = { n }; CFDictionaryRef attr = CFDictionaryCreate(nullptr, k, v, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        VTDecompressionOutputCallbackRecord cb{ done, this }; const OSStatus r = VTDecompressionSessionCreate(nullptr, format, nullptr, attr, &cb, &session); CFRelease(attr); CFRelease(n);
+        return r ? bad("creating the VideoToolbox H.264 decoder", r) : nullptr;
+    }
+    void deliver(const std::function<void(Picture&&)>& out) { std::vector<Picture> v; { std::lock_guard g(m); v.swap(ready); } for (auto& p : v) out(std::move(p)); }
+};
+H264Decoder::H264Decoder() : s_(new State) {}
+H264Decoder::~H264Decoder() = default;
+const char* H264Decoder::open() { return nullptr; } // the session needs the stream's parameter sets: it is made with the first access unit
+const char* H264Decoder::decode(const uint8_t* d, size_t n, uint64_t tag, const std::function<void(Picture&&)>& out) {
+    State& s = *s_; std::vector<uint8_t> avcc; std::vector<uint8_t> sps = s.sps, pps = s.pps;
+    for (size_t i = 0; i + 3 < n;) { // NAL units between start codes (00 00 01 or 00 00 00 01)
+        size_t at = i; while (at + 3 <= n && !(d[at] == 0 && d[at + 1] == 0 && d[at + 2] == 1)) at++; if (at + 3 > n) break; at += 3;
+        size_t end = at; while (end + 3 <= n && !(d[end] == 0 && d[end + 1] == 0 && (d[end + 2] == 1 || (d[end + 2] == 0 && end + 3 < n && d[end + 3] == 1)))) end++; if (end + 3 > n) end = n;
+        const int type = d[at] & 31; const size_t len = end - at;
+        if (type == 7) sps.assign(d + at, d + end); else if (type == 8) pps.assign(d + at, d + end);
+        else if (type != 9 && len) { const uint32_t be = __builtin_bswap32((uint32_t)len); avcc.insert(avcc.end(), (const uint8_t*)&be, (const uint8_t*)&be + 4); avcc.insert(avcc.end(), d + at, d + end); } // 9: access unit delimiter
+        i = end;
+    }
+    if (sps.empty() || pps.empty()) return "no parameter sets before the first picture";
+    if (!s.session || sps != s.sps || pps != s.pps) { if (s.session) { VTDecompressionSessionFinishDelayedFrames(s.session); VTDecompressionSessionWaitForAsynchronousFrames(s.session); s.deliver(out); } s.sps = sps; s.pps = pps; if (auto e = s.make_session()) return e; }
+    if (avcc.empty()) return nullptr;
+    CMBlockBufferRef block = nullptr; if (OSStatus r = CMBlockBufferCreateWithMemoryBlock(nullptr, nullptr, avcc.size(), nullptr, nullptr, 0, avcc.size(), 0, &block)) return s.bad("making a sample", r);
+    CMBlockBufferReplaceDataBytes(avcc.data(), block, 0, avcc.size());
+    CMSampleBufferRef sample = nullptr; CMSampleTimingInfo t{ kCMTimeInvalid, CMTimeMake((int64_t)tag, 1), kCMTimeInvalid }; const size_t size = avcc.size();
+    OSStatus r = CMSampleBufferCreateReady(nullptr, block, s.format, 1, 1, &t, 1, &size, &sample); CFRelease(block); if (r) return s.bad("making a sample", r);
+    r = VTDecompressionSessionDecodeFrame(s.session, sample, kVTDecodeFrame_EnableTemporalProcessing, nullptr, nullptr); CFRelease(sample);
+    s.deliver(out); if (r) return s.bad("decoding", r);
+    { std::lock_guard g(s.m); if (s.failed) { const OSStatus f = s.failed; s.failed = noErr; return s.bad("decoding a picture", f); } }
+    return nullptr;
+}
+const char* H264Decoder::finish(const std::function<void(Picture&&)>& out) {
+    State& s = *s_; if (!s.session) return nullptr; VTDecompressionSessionFinishDelayedFrames(s.session); VTDecompressionSessionWaitForAsynchronousFrames(s.session); s.deliver(out); return nullptr;
+}
+#else
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -58,6 +127,7 @@ const char* H264Decoder::finish(const std::function<void(Picture&&)>& out) {
     State& s = *s_; if (!s.t || !s.started) return nullptr; s.t->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0); s.t->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0); auto e = s.pull(out); s.t->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0); s.started = false; return e;
 }
 
+#endif
 size_t picture_bytes(const Picture& p, PicFormat f) { size_t n = (size_t)p.width * p.height; return f == PicFormat::yuv420 ? n + 2 * (size_t)((p.width + 1) / 2) * ((p.height + 1) / 2) : f == PicFormat::uyvy ? n * 2 : n * 4; }
 void picture_convert(const Picture& p, PicFormat f, bool hd, uint8_t alpha, uint8_t* out) {
     const int w = p.width, h = p.height, cw = (w + 1) / 2, ch = (h + 1) / 2; const uint8_t* uv = p.uv.data();

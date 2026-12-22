@@ -227,3 +227,16 @@ Dated, newest last. Lessons marked **(skill)** go into the porting skill at the 
   on SDL's `CAMetalLayer`), not `SDL_Vulkan_CreateSurface`, because SDL may load a different `libvulkan`.
 - 22 Dec. A Python edit that replaced text up to a line's middle left `#endif if (caps2) ...` on one line, and the preprocessor
   ignores everything after `#endif`. When inserting preprocessor lines, end them with a newline of their own.
+- 22 Dec. **The program links.** Files kept with `__APPLE__` branches, because they hold game logic or registrations next to their
+  Windows code: `kbm.cpp` (input source: SDL events as scan codes and mouse counts), `input.cpp` (unchanged: `xinput.h` stand-in
+  over SDL gamepads), `font.cpp` (Core Text outlines; OpenType cubics split into four quadratics each), `audio_out.cpp` (the
+  pacing loop stays shared; a Core Audio output unit pulls from a lock-free ring), `h264.cpp` (VideoToolbox), and the three GPU
+  overlays (`runtime/src/mac/canvas`: Core Text into BGRA). Replaced: launcher, dialogs, display sync, game build and profilers
+  (`runtime/src/mac/stand_ins.cpp`), DualShock HID (`runtime/src/mac/pads.cpp`).
+- 22 Dec. **(skill)** VideoToolbox pulls in QuickDraw's `Picture` type, which clashes with a project type of that name. Rename
+  Apple's with `#define Picture X` around the include.
+- 22 Dec. **(skill)** SDL3's mouse wheel on macOS reports "natural scrolling" as `SDL_MOUSEWHEEL_FLIPPED`; a game wants the
+  wheel's physical direction, so turn it back. SDL's relative mouse motion on macOS is the accelerated pointer's, not raw counts:
+  fine to boot with, but aiming wants GameController's `GCMouse` or IOKit (phase 5).
+- 22 Dec. **(skill)** Event listeners that other threads add while the main thread walks them need fixed slots with an atomic
+  count, not a growing vector.

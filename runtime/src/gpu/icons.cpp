@@ -1,6 +1,9 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#if defined(__APPLE__)
+#include "../mac/canvas.h"
+#endif
 #include "icons.h"
 #include "memory.h"
 #include "watch.h"
@@ -22,6 +25,15 @@ struct Px { u8 b, g, r, a; };
 static std::mutex lock; static std::vector<KeyCap> wanted; static u32 sheet, generation, drawn; static bool building; static std::vector<Px> canvas; static std::atomic<bool> shown; static std::atomic<u32> ready;
 
 // ---- drawing
+#if defined(__APPLE__)
+// macOS: the coverage of white text through runtime/src/mac/canvas (Core Text in place of GDI); premultiplied, so green is the coverage
+static int text_width(const std::string& utf8, int height, std::vector<u8>* cover, int* rows) {
+    const kz_mac::Font f{ text_wide(utf8.c_str()).size() > 3 ? "Arial Narrow" : "Arial", (float)height, true };
+    const int w = std::max(1, (int)std::ceil(kz_mac::text_width(utf8, f))), h = std::max(1, (int)std::ceil(kz_mac::text_height(f)));
+    if (cover) { kz_mac::Canvas cv((u32)w, (u32)h); cv.text(utf8, f, 0, 0, (float)w, 0xFFFFFF, kz_mac::Align::LEFT); cover->resize((size_t)w * h); for (size_t i = 0; i < cover->size(); i++) (*cover)[i] = cv.bits()[i * 4 + 1]; *rows = h; }
+    return w;
+}
+#else
 static int text_width(const std::string& utf8, int height, std::vector<u8>* cover, int* rows) { // coverage of white text, one byte per pixel
     HDC dc = CreateCompatibleDC(nullptr); const std::wstring s = text_wide(utf8.c_str()); HFONT f = CreateFontW(-height, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, VARIABLE_PITCH | FF_SWISS, s.size() > 3 ? L"Arial Narrow" : L"Arial"); HGDIOBJ of = SelectObject(dc, f); SIZE z{}; GetTextExtentPoint32W(dc, s.c_str(), (int)s.size(), &z);
     if (cover) {
@@ -30,6 +42,7 @@ static int text_width(const std::string& utf8, int height, std::vector<u8>* cove
     }
     SelectObject(dc, of); DeleteObject(f); DeleteDC(dc); return z.cx;
 }
+#endif
 static float box(float x, float y, float cx, float cy, float hw, float hh, float r) { float dx = std::fabs(x - cx) - hw + r, dy = std::fabs(y - cy) - hh + r; return std::min(std::max(dx, dy), 0.f) + std::hypot(std::max(dx, 0.f), std::max(dy, 0.f)) - r; } // distance to a rounded box, negative inside
 static float in(float d, float soft = .6f) { return std::clamp(.5f - d / soft, 0.f, 1.f); }
 static void draw_pad(const KeyCap& k, Px* out, int pitch) { // our own controller buttons (KeyCap::pad)
