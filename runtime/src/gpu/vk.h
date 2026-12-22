@@ -119,7 +119,8 @@ void batch_poll();                                                     // runs d
 bool batch_busy();                                                     // anything submitted and not finished?
 u64 batch_finished();                                                  // id of the last finished batch
 extern const bool marks_on;                                             // KZ_GPU_PASSES
-inline void cmd_fn(Fn f, const char* what = __builtin_FUNCTION(), u32 line = __builtin_LINE()) { cur->cmds.push_back({ Cmd::FN, (u32)cur->fns.size() }); cur->fns.push_back(std::move(f)); if (marks_on) { cur->fn_names.resize(cur->fns.size()); cur->fn_names.back() = { what, line }; } }
+extern const bool labels_on;                                            // KZ_GPU_CAPTURE: passes and copies named for a Metal GPU capture (macOS)
+inline void cmd_fn(Fn f, const char* what = __builtin_FUNCTION(), u32 line = __builtin_LINE()) { cur->cmds.push_back({ Cmd::FN, (u32)cur->fns.size() }); cur->fns.push_back(std::move(f)); if (marks_on || labels_on) { cur->fn_names.resize(cur->fns.size()); cur->fn_names.back() = { what, line }; } }
 void image_release(Image* i);                                          // destroyed when the GPU no longer needs it
 void release_later(std::function<void()> f);                           // the same for anything else
 

@@ -393,3 +393,12 @@ v1.4.2 (Apache-2.0, its LICENSE beside the library) with the patches in `tools/m
   With the CPU's waits for conditional rendering gone (`KZ_COND=late`: 0.2 waits a frame instead of 13) a frame still takes ~145 ms of
   GPU time: the GPU really is busy, not idle between round trips. Some runs fall into a mode of flat 260-350 ms frames (about 17-20
   batches of ~15 ms each), whatever the setting: the same as with `MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=1`.
+- 23 Dec. **(skill)** **A Metal GPU capture of one chosen frame, without Xcode running the game:** `KZ_GPU_CAPTURE=SECONDS,FILE.gputrace`
+  (or `KZ_GPU_CAPTURE_GO=PATH`: the first flip after that file appears; `tools/macos/bench.py` with `CAPTURE=FILE` touches it while
+  turning at the beach). `runtime/src/mac/gpu_capture.mm` captures the whole `MTLDevice` from one flip to the next, after waiting
+  for that frame's batches (the recorder thread submits late). Learned on the way: Metal captures outside Xcode only with
+  `METAL_CAPTURE_ENABLED=1` in the environment before Metal starts (app.cpp sets it); under the capture layer MoltenVK rebuilds
+  every cached pipeline from source, so the start takes ~5 minutes (`INTRO_WAIT=1200`); one beach frame is 2.5 GB (19 batches,
+  48 passes); MoltenVK's encoders are all named alike, so with the switch set the renderer turns on `VK_EXT_debug_utils` and names
+  each render pass ("batch N pass M: colour target, depth, size, colour targets") and each copy or conversion (the C++ function
+  and line that recorded it): they show as debug groups in Xcode.

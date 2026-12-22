@@ -90,6 +90,7 @@ int main(int argc, char** argv) {
     kz_mac_latency_critical(); // no App Nap, no timer coalescing (docs/MACOS.md)
     // MoltenVK encodes Metal on its own queue thread (docs/MACOS.md): set before the driver loads, unless the player chose otherwise
     setenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", "0", 0);
+    if (getenv("KZ_GPU_CAPTURE")) setenv("METAL_CAPTURE_ENABLED", "1", 1); // gpu_capture.mm: Metal captures outside Xcode only with this, set before Metal starts
     // The MoltenVK beside kz2, built with K2XPC's patches (tools/macos/build_moltenvk.sh), unless the player names a driver themselves
     if (!getenv("VK_DRIVER_FILES") && !getenv("VK_ICD_FILENAMES")) {
         char exe[4096]; uint32_t size = sizeof exe; char real[PATH_MAX];

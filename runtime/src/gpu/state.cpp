@@ -14,6 +14,7 @@
 #include "../port_settings.h"
 #if defined(__APPLE__)
 #include "../mac/predicate.h"
+#include "../mac/gpu_capture.h"
 #endif
 #include <algorithm>
 #include <numeric>
@@ -810,6 +811,9 @@ void backend_flip(u32 offset, u32 pitch, u32 w, u32 h) {
     }
     image_use(i, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, false); cur->present.src = i; cur->present.rect = { { 0, 0 }, { std::min(drawn ? res_x.up(w) : w, i->w), std::min(drawn ? res_y.up(h) : h, i->h) } }; shown_image = i; shown_rect = cur->present.rect; flip_hidden(); counter_present(cur->present); trophies_present(cur->present); if (conv_log() && flip_count % 600 == 0) conv_report(600);
     static u64 earlier[2]; u64 id = cur->id; batch_submit(); if (earlier[0] > batch_finished()) batch_wait(earlier[0]); earlier[0] = earlier[1]; earlier[1] = id; // at most two frames ahead of the display
+#if defined(__APPLE__)
+    if (kz_mac::gpu_capture_flip()) { batch_wait(id); kz_mac::gpu_capture_stop(); } // KZ_GPU_CAPTURE: this frame's batches are in the capture (runtime/src/mac/gpu_capture.mm)
+#endif
     textures_trim(); total_draws += frame_stats.draws; u64 now = gcm_time_ns(); static u64 since, frames; frames++;
     if (now - since > 1000000000ull) { char t[160]; snprintf(t, sizeof t, "Killzone 2 - %.1f fps, %u draws, %u passes, %u batches%s", since ? frames * 1e9 / (now - since) : 0.0, frame_stats.draws, frame_stats.passes, frame_stats.batches, pipeline_pending() ? ", compiling" : ""); set_window_title(t); since = now; frames = 0; }
     static const double slow = [] { const char* e = getenv("KZ_SLOW"); return e ? atof(e) : 0.0; }(); if (slow) { // KZ_SLOW=ms: logs what was done in frames longer than that, next to the usual

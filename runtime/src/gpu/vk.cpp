@@ -6,6 +6,7 @@
 #if defined(__APPLE__)
 #define VK_USE_PLATFORM_METAL_EXT
 #include "../mac/app.h"
+#include "../mac/gpu_capture.h"
 #else
 #define VK_USE_PLATFORM_WIN32_KHR
 #endif
@@ -156,6 +157,14 @@ void batch_submit() {
 u64 stat_gpu_ns;
 // KZ_GPU_PASSES=FROM,SECONDS[,FILE]: the GPU's time for each render pass and each group of copies (the time from the end of the one before), summed by target and size.
 extern const bool kz_no_query = getenv("KZ_NO_QUERY") != nullptr; // tests: no occlusion queries reach the GPU; every count reads as 100000 pixels (state.cpp)
+#if defined(__APPLE__)
+extern const bool labels_on = kz_mac::gpu_capture_wanted();
+#else
+extern const bool labels_on = false;
+#endif
+static PFN_vkCmdBeginDebugUtilsLabelEXT label_begin; static PFN_vkCmdEndDebugUtilsLabelEXT label_end;
+static void label(VkCommandBuffer cb, const char* fmt, ...) { if (!label_begin) return; char t[160]; va_list a; va_start(a, fmt); vsnprintf(t, sizeof t, fmt, a); va_end(a); VkDebugUtilsLabelEXT l{ VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT }; l.pLabelName = t; label_begin(cb, &l); }
+static void label_done(VkCommandBuffer cb) { if (label_end) label_end(cb); }
 static constexpr u32 MARKS = 1024; static double marks_from, marks_for; static char marks_file[200] = "build/runs/passes.txt"; const bool marks_on = [] { const char* e = getenv("KZ_GPU_PASSES"); return e && sscanf(e, "%lf,%lf,%199s", &marks_from, &marks_for, marks_file) >= 2; }();
 struct PassTime { u64 ns = 0, longest = 0; u32 n = 0, draws = 0; }; static std::map<std::array<u32, 5>, PassTime> pass_times; static u64 marks_t0 = gcm_time_ns(), marks_flips; static std::map<u32, const char*>* names;
 static void marks_read(Batch& b) {
@@ -391,9 +400,10 @@ static void record_draws(VkCommandBuffer cb, Batch& b) {
     for (const Cmd& c : b.cmds) switch (c.type) {
     case Cmd::PASS: {
         const PassBegin& p = b.passes[c.index]; VkRenderPassBeginInfo bi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO }; bi.renderPass = p.rp; bi.framebuffer = p.fb; bi.renderArea = { { 0, 0 }, { p.w, p.h } };
-        vkCmdBeginRenderPass(cb, &bi, VK_SUBPASS_CONTENTS_INLINE); in_pass = true; pass_index = c.index; pass_draws = draws_seen; pass_w = p.w; pass_h = p.h; vz0 = -1; break; }
-    case Cmd::END: vkCmdEndRenderPass(cb); in_pass = false; if (marks_on) mark(1ull << 63 | (u64)(draws_seen - pass_draws) << 16 | pass_index); break;
-    case Cmd::FN: b.fns[c.index](cb); if (marks_on && !in_pass) mark(1ull << 62 | c.index); pipe = VK_NULL_HANDLE; tex = VK_NULL_HANDLE; vs = ~0u; fresh = true; vz0 = -1; break; // may have bound its own state
+        vkCmdBeginRenderPass(cb, &bi, VK_SUBPASS_CONTENTS_INLINE); in_pass = true; pass_index = c.index; pass_draws = draws_seen; pass_w = p.w; pass_h = p.h; vz0 = -1;
+        if (labels_on) label(cb, "batch %llu pass %u: %08X depth %08X %ux%u, %u colour", (unsigned long long)b.id, c.index, p.target, p.depth, p.w, p.h, p.formats); break; }
+    case Cmd::END: if (labels_on) label_done(cb); vkCmdEndRenderPass(cb); in_pass = false; if (marks_on) mark(1ull << 63 | (u64)(draws_seen - pass_draws) << 16 | pass_index); break;
+    case Cmd::FN: if (labels_on && !in_pass && c.index < b.fn_names.size() && b.fn_names[c.index].first) { label(cb, "batch %llu %s, line %u", (unsigned long long)b.id, b.fn_names[c.index].first, b.fn_names[c.index].second); b.fns[c.index](cb); label_done(cb); } else b.fns[c.index](cb); if (marks_on && !in_pass) mark(1ull << 62 | c.index); pipe = VK_NULL_HANDLE; tex = VK_NULL_HANDLE; vs = ~0u; fresh = true; vz0 = -1; break; // may have bound its own state
     case Cmd::QUERY: if (kz_no_query) break; vkCmdBeginQuery(cb, b.queries, c.index, vk.feat.occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0); break;
     case Cmd::QUERY_END: if (kz_no_query) break; vkCmdEndQuery(cb, b.queries, c.index); break;
     case Cmd::DRAW: {
@@ -540,6 +550,7 @@ void vk_init(const InitOptions& o) {
         if (!have) kz_fatal(nullptr, "vulkan: validation was asked for, but the layer is not installed");
         layers.push_back("VK_LAYER_KHRONOS_validation"); ext.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
     }
+    if (labels_on && !o.validate) ext.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
     VkApplicationInfo ai{ VK_STRUCTURE_TYPE_APPLICATION_INFO }; ai.apiVersion = VK_API_VERSION_1_1; ai.pApplicationName = "kz2";
     VkInstanceCreateInfo ii{ VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO }; ii.pApplicationInfo = &ai;
 #if defined(__APPLE__)
@@ -548,6 +559,7 @@ void vk_init(const InitOptions& o) {
     ii.enabledExtensionCount = (u32)ext.size(); ii.ppEnabledExtensionNames = ext.data(); ii.enabledLayerCount = (u32)layers.size(); ii.ppEnabledLayerNames = layers.data();
     VkValidationFeatureEnableEXT on[] = { VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT }; VkValidationFeaturesEXT vf{ VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT }; vf.enabledValidationFeatureCount = 1; vf.pEnabledValidationFeatures = on; if (o.validate) ii.pNext = &vf;
     VKC(vkCreateInstance(&ii, nullptr, &vk.inst));
+    if (labels_on) { label_begin = (PFN_vkCmdBeginDebugUtilsLabelEXT)vkGetInstanceProcAddr(vk.inst, "vkCmdBeginDebugUtilsLabelEXT"); label_end = (PFN_vkCmdEndDebugUtilsLabelEXT)vkGetInstanceProcAddr(vk.inst, "vkCmdEndDebugUtilsLabelEXT"); }
     if (o.validate) {
         VkDebugUtilsMessengerCreateInfoEXT m{ VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT }; m.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT; m.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT; m.pfnUserCallback = on_message;
         VKC(((PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(vk.inst, "vkCreateDebugUtilsMessengerEXT"))(vk.inst, &m, nullptr, &messenger));
