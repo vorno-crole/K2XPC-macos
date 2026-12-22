@@ -203,32 +203,8 @@ inline unsigned char _InterlockedCompareExchange128(volatile LONG64* dest, LONG6
     comparand[0] = (LONG64)(uint64_t)was; comparand[1] = (LONG64)(uint64_t)(was >> 64); return was == want;
 }
 inline LONG _InterlockedCompareExchange(volatile LONG* d, LONG x, LONG c) { return __sync_val_compare_and_swap(d, c, x); }
-inline uint64_t _byteswap_uint64(uint64_t v) { return __builtin_bswap64(v); }
-inline unsigned long _byteswap_ulong(unsigned long v) { return __builtin_bswap32((uint32_t)v); }
-inline unsigned short _byteswap_ushort(unsigned short v) { return __builtin_bswap16(v); }
-inline uint64_t _umul128(uint64_t a, uint64_t b, uint64_t* hi) { const unsigned __int128 p = (unsigned __int128)a * b; *hi = (uint64_t)(p >> 64); return (uint64_t)p; }
 
-// ---- C library names
-inline int _stricmp(const char* a, const char* b) { return strcasecmp(a, b); }
-inline int _strnicmp(const char* a, const char* b, size_t n) { return strncasecmp(a, b, n); }
-inline int _wcsicmp(const wchar_t* a, const wchar_t* b) { return wcscasecmp(a, b); }
-inline unsigned long long _wcstoui64(const wchar_t* s, wchar_t** e, int base) { return wcstoull(s, e, base); }
-inline int _fseeki64(FILE* f, int64_t o, int w) { return fseeko(f, o, w); }
-inline int64_t _ftelli64(FILE* f) { return ftello(f); }
-inline int _fileno(FILE* f) { return fileno(f); }
-inline int _chsize_s(int fd, int64_t size) { return ftruncate(fd, size) ? errno : 0; }
-inline int _dup2(int a, int b) { return dup2(a, b); }
-inline int _putenv_s(const char* name, const char* value) { return setenv(name, value, 1) ? errno : 0; }
-inline int localtime_s(struct tm* out, const time_t* t) { return localtime_r(t, out) ? 0 : EINVAL; }
-#define _SH_DENYNO 0x40
-#define _SH_DENYWR 0x20
-std::string kz_utf8(const wchar_t* s);            // UTF-32 -> UTF-8
-std::wstring kz_wide(const char* s);              // UTF-8 -> UTF-32
-FILE* _wfopen(const wchar_t* path, const wchar_t* mode);
-FILE* _wfopen(const char* path, const wchar_t* mode);
-FILE* _wfsopen(const wchar_t* path, const wchar_t* mode, int share);
-FILE* _wfsopen(const char* path, const wchar_t* mode, int share);
-const wchar_t* _wgetenv(const wchar_t* name);     // the value as UTF-32, kept until the variable changes
+#include "msvc.h"
 BOOL SetEnvironmentVariableW(LPCWSTR name, LPCWSTR value);
 #define CP_ACP 0u
 #define CP_UTF8 65001u
@@ -282,6 +258,13 @@ BOOL DeleteFileW(const char* path);
 BOOL DeleteFileW(const wchar_t* path);
 BOOL MoveFileExW(const char* from, const char* to, DWORD flags);
 BOOL MoveFileExW(const wchar_t* from, const wchar_t* to, DWORD flags);
+inline BOOL MoveFileExA(const char* from, const char* to, DWORD flags) { return MoveFileExW(from, to, flags); }
+BOOL CopyFileW(const char* from, const char* to, BOOL fail_if_exists);
+BOOL CopyFileW(const wchar_t* from, const wchar_t* to, BOOL fail_if_exists);
+BOOL GetDiskFreeSpaceExW(const char* path, ULARGE_INTEGER* free_to_caller, ULARGE_INTEGER* total, ULARGE_INTEGER* free_total);
+BOOL GetDiskFreeSpaceExW(const wchar_t* path, ULARGE_INTEGER* free_to_caller, ULARGE_INTEGER* total, ULARGE_INTEGER* free_total);
+typedef struct _BY_HANDLE_FILE_INFORMATION { DWORD dwFileAttributes; FILETIME ftCreationTime, ftLastAccessTime, ftLastWriteTime; DWORD dwVolumeSerialNumber, nFileSizeHigh, nFileSizeLow, nNumberOfLinks, nFileIndexHigh, nFileIndexLow; } BY_HANDLE_FILE_INFORMATION;
+BOOL GetFileInformationByHandle(HANDLE h, BY_HANDLE_FILE_INFORMATION* i);
 
 // ---- memory: reserve, commit, protect, query. Placeholders (VirtualAlloc2, MapViewOfFile3) have their own macOS code in runtime.cpp.
 #define MEM_COMMIT 0x1000u
@@ -329,9 +312,28 @@ void SwitchToFiber(void* fiber);
 void* GetCurrentFiber();
 BOOL IsThreadAFiber();
 
+// ---- console (sysutil.cpp: Ctrl+C or a closed terminal asks the game to quit; main.cpp)
+#define CTRL_C_EVENT 0u
+#define CTRL_BREAK_EVENT 1u
+#define CTRL_CLOSE_EVENT 2u
+typedef BOOL (*PHANDLER_ROUTINE)(DWORD);
+BOOL SetConsoleCtrlHandler(PHANDLER_ROUTINE handler, BOOL add); // on SIGINT, SIGTERM and SIGHUP, run on a thread of its own as on Windows
+inline DWORD GetConsoleProcessList(DWORD* ids, DWORD) { ids[0] = (DWORD)getpid(); return 2; } // "not alone": a terminal started us, keep it
+inline HANDLE GetConsoleWindow() { return nullptr; }
+#define SW_HIDE 0
+#define SW_SHOW 5
+inline BOOL ShowWindow(HANDLE, int) { return FALSE; }
+
 // ---- modules
 HMODULE GetModuleHandleW(LPCWSTR name); // nullptr: the program itself
 DWORD GetModuleFileNameW(HMODULE module, wchar_t* out, DWORD n);
+#define GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT 0x2u
+#define GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS 0x4u
+BOOL GetModuleHandleExW(DWORD flags, LPCWSTR address, HMODULE* module); // FROM_ADDRESS only: the image that holds the address
+#define LOAD_WITH_ALTERED_SEARCH_PATH 0x8u
+HMODULE LoadLibraryExW(const char* path, HANDLE, DWORD flags);
+HMODULE LoadLibraryExW(const wchar_t* path, HANDLE, DWORD flags);
+void* GetProcAddress(HMODULE module, const char* name);
 LANGID GetUserDefaultUILanguage();
 #define MAKELANGID(p, s) ((((WORD)(s)) << 10) | (WORD)(p))
 #define PRIMARYLANGID(l) ((WORD)(l) & 0x3FF)

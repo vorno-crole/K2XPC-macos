@@ -105,6 +105,39 @@ void mem_commit(u32 a, u32 n) {
 #endif
 static constexpr u32 MAP_LO = 0x30000000, MAP_HI = KZ_MAP_HI;
 static std::mutex view_lock; static std::map<u32, u32> view_free; // placeholder runs: address -> size
+#if defined(__APPLE__)
+// macOS (docs/MACOS.md; measured with tools/macos/memprobe.cpp): the whole range is one PROT_NONE reservation, committed on demand by
+// mem_commit. A shared memory object is a POSIX shared memory descriptor, mapped over the reservation with MAP_FIXED at each of its
+// addresses, and handed back to the reservation by mapping PROT_NONE over it again. Nothing needs splitting or joining.
+#include <fcntl.h>
+#include <sys/mman.h>
+void mem_init() {
+    const u64 all = (1ull << 32) + 0x10000;      // one extra 64 KB that stays unmapped catches accesses running off the top
+    void* p = mmap(nullptr, all, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (p == MAP_FAILED) kz_fatal(nullptr, "cannot reserve guest address space (errno %d)", errno);
+    g_mem = (u8*)p; if (getenv("KZ_KBM_LOG")) kz_log("guest memory at %p", g_mem);
+    view_free[MAP_LO] = MAP_HI - MAP_LO;
+}
+void* section_create(u32 n) { // zeroed, like a page file section
+    char name[64]; static std::atomic<u32> serial; snprintf(name, sizeof name, "/kz2.%d.%u", getpid(), serial++);
+    const int fd = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600); if (fd < 0) return nullptr; shm_unlink(name);
+    if (ftruncate(fd, n)) { close(fd); return nullptr; }
+    return (void*)(intptr_t)(fd + 1); // never null
+}
+void section_close(void* s) { close((int)(intptr_t)s - 1); }
+bool section_map(void* s, u32 a, u32 n, bool readonly) {
+    std::lock_guard g(view_lock); auto i = view_free.upper_bound(a); if (a & 0xFFFF || n & 0xFFFF || i == view_free.begin()) return false; --i; u32 f = i->first, fs = i->second; if ((u64)a + n > (u64)f + fs) return false;
+    if (mmap(g_mem + a, n, readonly ? PROT_READ : PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, (int)(intptr_t)s - 1, 0) == MAP_FAILED) kz_fatal(nullptr, "cannot map shared memory at %08X (errno %d)", a, errno);
+    view_free.erase(i); if (a > f) view_free[f] = a - f; if (a + n < f + fs) view_free[a + n] = f + fs - a - n; return true;
+}
+void section_unmap(u32 a, u32 n) {
+    std::lock_guard g(view_lock); if (mmap(g_mem + a, n, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED) kz_fatal(nullptr, "cannot unmap shared memory at %08X (errno %d)", a, errno);
+    rsx_discard(a, n);
+    auto i = view_free.lower_bound(a); u32 lo = a, sz = n; if (i != view_free.end() && i->first == a + n) { sz += i->second; i = view_free.erase(i); }
+    if (i != view_free.begin()) { auto p = std::prev(i); if (p->first + p->second == a) { lo = p->first; sz += p->second; view_free.erase(p); } }
+    view_free[lo] = sz;
+}
+#else
 static decltype(&VirtualAlloc2) p_alloc2; static decltype(&MapViewOfFile3) p_map3; static decltype(&UnmapViewOfFile2) p_unmap2;
 void mem_init() {
     HMODULE k = GetModuleHandleW(L"kernelbase.dll"); p_alloc2 = (decltype(p_alloc2))GetProcAddress(k, "VirtualAlloc2"); p_map3 = (decltype(p_map3))GetProcAddress(k, "MapViewOfFile3"); p_unmap2 = (decltype(p_unmap2))GetProcAddress(k, "UnmapViewOfFile2");
@@ -133,6 +166,7 @@ void section_unmap(u32 a, u32 n) {
     if (sz != n && !VirtualFree(g_mem + lo, sz, MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS)) kz_fatal(nullptr, "cannot join guest address space at %08X (error %lu)", lo, GetLastError());
     view_free[lo] = sz;
 }
+#endif
 u32 mem_alloc(u32 n, u32 align) {
     std::lock_guard g(mem_lock);
     n = (n + 0xFFFF) & ~0xFFFFu; if (align < 0x10000) align = 0x10000;

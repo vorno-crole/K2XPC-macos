@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.25)
 project(killzone2_pc CXX)
 set(CMAKE_CXX_STANDARD 20)
+if(APPLE) # Intel Macs: docs/MACOS.md. The rest of this file is the Windows build.
+  include(cmake/macos.cmake)
+  return()
+endif()
 set(CMAKE_CXX_EXTENSIONS OFF)
 if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
   message(FATAL_ERROR "clang-cl is required (guaranteed tail calls)")

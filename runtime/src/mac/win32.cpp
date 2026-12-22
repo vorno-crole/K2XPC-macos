@@ -22,6 +22,7 @@ extern "C" {
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
+#include <thread>
 #include <vector>
 
 [[noreturn]] void kz_win32_unsupported(const char* what) {
@@ -590,3 +591,46 @@ NTSTATUS BCryptFinishHash(BCRYPT_HASH_HANDLE h, PUCHAR out, ULONG n, ULONG) {
 }
 #pragma clang diagnostic pop
 NTSTATUS BCryptDestroyHash(BCRYPT_HASH_HANDLE h) { delete (Hash*)h; return 0; }
+
+// ---- more files
+#include <copyfile.h>
+#include <sys/mount.h>
+BOOL CopyFileW(const char* from, const char* to, BOOL fail_if_exists) {
+    struct stat st; if (fail_if_exists && !lstat(to, &st)) { tl_error = ERROR_FILE_EXISTS; return FALSE; }
+    return copyfile(from, to, nullptr, COPYFILE_ALL) ? fail_errno() : TRUE;
+}
+BOOL CopyFileW(const wchar_t* from, const wchar_t* to, BOOL f) { return CopyFileW(kz_utf8(from).c_str(), kz_utf8(to).c_str(), f); }
+BOOL GetDiskFreeSpaceExW(const char* path, ULARGE_INTEGER* caller, ULARGE_INTEGER* total, ULARGE_INTEGER* all_free) {
+    struct statfs s; if (statfs(path, &s)) return fail_errno();
+    if (caller) caller->QuadPart = (uint64_t)s.f_bavail * s.f_bsize; if (total) total->QuadPart = (uint64_t)s.f_blocks * s.f_bsize; if (all_free) all_free->QuadPart = (uint64_t)s.f_bfree * s.f_bsize; return TRUE;
+}
+BOOL GetDiskFreeSpaceExW(const wchar_t* path, ULARGE_INTEGER* a, ULARGE_INTEGER* b, ULARGE_INTEGER* c) { return GetDiskFreeSpaceExW(kz_utf8(path).c_str(), a, b, c); }
+BOOL GetFileInformationByHandle(HANDLE h, BY_HANDLE_FILE_INFORMATION* i) {
+    struct stat st; if (fstat(file(h)->fd, &st)) return fail_errno();
+    memset(i, 0, sizeof *i); i->dwFileAttributes = S_ISDIR(st.st_mode) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+    i->ftCreationTime = to_filetime(filetime_of(st.st_birthtimespec)); i->ftLastAccessTime = to_filetime(filetime_of(st.st_atimespec)); i->ftLastWriteTime = to_filetime(filetime_of(st.st_mtimespec));
+    i->dwVolumeSerialNumber = (DWORD)st.st_dev; i->nFileSizeHigh = (DWORD)((uint64_t)st.st_size >> 32); i->nFileSizeLow = (DWORD)st.st_size; i->nNumberOfLinks = (DWORD)st.st_nlink;
+    i->nFileIndexHigh = (DWORD)(st.st_ino >> 32); i->nFileIndexLow = (DWORD)st.st_ino; return TRUE;
+}
+
+// ---- console: the signal only writes a byte; a thread of its own calls the handler, as Windows does
+static PHANDLER_ROUTINE console_handler; static int console_pipe[2] = { -1, -1 };
+BOOL SetConsoleCtrlHandler(PHANDLER_ROUTINE handler, BOOL add) {
+    if (!handler || !add) kz_win32_unsupported("SetConsoleCtrlHandler other than adding one handler");
+    if (console_handler) kz_win32_unsupported("a second console handler");
+    console_handler = handler; if (pipe(console_pipe)) return fail_errno();
+    std::thread([] { for (unsigned char b; read(console_pipe[0], &b, 1) == 1;) console_handler(b); }).detach();
+    struct sigaction sa{}; sa.sa_flags = SA_RESTART; sigemptyset(&sa.sa_mask);
+    sa.sa_handler = [](int sig) { const unsigned char b = sig == SIGINT ? CTRL_C_EVENT : CTRL_CLOSE_EVENT; const int e = errno; (void)!write(console_pipe[1], &b, 1); errno = e; };
+    sigaction(SIGINT, &sa, nullptr); sigaction(SIGTERM, &sa, nullptr); sigaction(SIGHUP, &sa, nullptr); return TRUE;
+}
+
+// ---- more modules
+BOOL GetModuleHandleExW(DWORD flags, LPCWSTR address, HMODULE* module) {
+    if (!(flags & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS)) kz_win32_unsupported("GetModuleHandleExW by name");
+    Dl_info i; if (!dladdr((const void*)address, &i) || !i.dli_fbase) { *module = nullptr; tl_error = ERROR_INVALID_PARAMETER; return FALSE; }
+    *module = (HMODULE)i.dli_fbase; return TRUE;
+}
+HMODULE LoadLibraryExW(const char* path, HANDLE, DWORD) { void* h = dlopen(path, RTLD_NOW | RTLD_GLOBAL); if (!h) { fprintf(stderr, "dlopen %s: %s\n", path, dlerror()); tl_error = ERROR_FILE_NOT_FOUND; } return (HMODULE)h; }
+HMODULE LoadLibraryExW(const wchar_t* path, HANDLE h, DWORD f) { return LoadLibraryExW(kz_utf8(path).c_str(), h, f); }
+void* GetProcAddress(HMODULE module, const char* name) { return dlsym(module ? module : RTLD_DEFAULT, name); }

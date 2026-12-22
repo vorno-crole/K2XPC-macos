@@ -54,6 +54,9 @@ static void keep_logs(const std::filesystem::path& dir) {
     fs::rename(aside, nth(1), ec);
 }
 #endif
+#if defined(__APPLE__)
+#define main kz_main // runtime/src/mac/app.cpp keeps the process's main thread for the window and runs this on a thread of its own
+#endif
 int main(int argc, char** argv) {
     if (argc == 2 && (!strcmp(argv[1], "--ps3-setup") || !strcmp(argv[1], "--ps3-undo"))) { // started by the launcher as administrator, for the PS3 controller's driver and nothing else
         const auto log = game_install_root() / "userdata" / "ps3_controller.log"; std::error_code ec; std::filesystem::create_directories(log.parent_path(), ec); return argv[1][6] == 's' ? ps3_setup(log.c_str()) : ps3_undo(log.c_str());

@@ -1,0 +1,69 @@
+# The macOS build (docs/MACOS.md), included by CMakeLists.txt on Apple systems instead of the Windows build that follows it there.
+# Intel Macs only. Homebrew LLVM clang (not Apple clang), Homebrew Vulkan loader, MoltenVK and SDL3.
+#   cmake -S . -B build/mac/rel -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=/usr/local/opt/llvm/bin/clang++
+#   ninja -C build/mac/rel kz2
+# The game code is linked into kz2 for now (kz_game_attach(nullptr)); a separate game module is phase 6.
+if(NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+  message(FATAL_ERROR "the macOS build is for Intel Macs (x86_64); this is ${CMAKE_SYSTEM_PROCESSOR}")
+endif()
+set(CMAKE_OSX_DEPLOYMENT_TARGET 14.4) # os_sync_wait_on_address
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(KZ_MAC ${CMAKE_SOURCE_DIR}/runtime/src/mac)
+find_program(GLSLC glslc REQUIRED)
+find_package(Vulkan REQUIRED)
+find_package(SDL3 REQUIRED CONFIG)
+add_compile_options(-march=x86-64-v3 -ffp-contract=off -fno-strict-aliasing)
+
+# ---- game code: the flags of game_build.cpp (Release), in clang's spelling
+set(KZ_PPU_DIR generated/ppu CACHE STRING "recompiled PPU code")
+file(GLOB PPU_SRC CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/${KZ_PPU_DIR}/ppu_*.cpp)
+if(NOT PPU_SRC)
+  message(FATAL_ERROR "generated/ppu is empty: run ppurecomp first (docs/MACOS.md, \"Build\")")
+endif()
+set(KZ_GAME_OPTS -O2 -fno-exceptions -fno-rtti -fno-math-errno -Wno-unused-label -Wno-unused-variable -Wno-duplicate-decl-specifier)
+add_library(kz_ppu OBJECT ${PPU_SRC} runtime/game/game_module.cpp)
+target_include_directories(kz_ppu PUBLIC runtime/include PRIVATE ${KZ_PPU_DIR})
+target_compile_definitions(kz_ppu PRIVATE KZ_GAME_DLL)
+target_compile_options(kz_ppu PRIVATE ${KZ_GAME_OPTS} -fno-slp-vectorize)
+target_precompile_headers(kz_ppu PRIVATE ${CMAKE_SOURCE_DIR}/${KZ_PPU_DIR}/ppu_funcs.h) # 50,000 declarations, read once
+set(KZ_SPU_DIR generated/spu CACHE STRING "recompiled SPU programs")
+# (generated/spu/CMakeLists.txt is written for clang-cl's flags: its files are listed here instead)
+file(GLOB SPU_SRC CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/${KZ_SPU_DIR}/*.cpp)
+add_library(kz_spu OBJECT ${SPU_SRC})
+target_include_directories(kz_spu PUBLIC ${CMAKE_SOURCE_DIR}/runtime/include)
+target_compile_definitions(kz_spu PRIVATE KZ_GAME_DLL)
+target_compile_options(kz_spu PRIVATE ${KZ_GAME_OPTS} -frounding-math -fdenormal-fp-math=preserve-sign)
+
+# ---- runtime. Windows-only files are left out; runtime/src/mac has their macOS versions.
+set(KZ_WINDOWS_ONLY launcher dialogs updater sampler profile input ds4 kbm h264 audio_out display_sync font game_build)
+set(KZ_WINDOWS_ONLY_GPU counter pause_screen icons)
+set(KZ_RT_OPTS -O2 -fexceptions -include ${KZ_MAC}/msvc.h -Wno-format -Wno-unused-result -Wno-deprecated-declarations -Wno-unknown-pragmas)
+file(GLOB GPU_SRC CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/runtime/src/gpu/*.cpp)
+foreach(f ${KZ_WINDOWS_ONLY_GPU})
+  list(REMOVE_ITEM GPU_SRC ${CMAKE_SOURCE_DIR}/runtime/src/gpu/${f}.cpp)
+endforeach()
+file(GLOB GPU_GLSL CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/runtime/src/gpu/glsl/*)
+add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/gpu/util_shaders.inc DEPENDS ${GPU_GLSL}
+  COMMAND ${CMAKE_COMMAND} -DGLSLC=${GLSLC} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gpu/glsl -DOUT=${CMAKE_BINARY_DIR}/gpu/util_shaders.inc -P ${CMAKE_SOURCE_DIR}/runtime/src/gpu/glsl/make.cmake VERBATIM)
+add_library(kz_gpu STATIC ${GPU_SRC} ${CMAKE_BINARY_DIR}/gpu/util_shaders.inc)
+target_include_directories(kz_gpu PUBLIC runtime/include ${KZ_MAC}/include PRIVATE ${CMAKE_BINARY_DIR}/gpu)
+target_link_libraries(kz_gpu PUBLIC Vulkan::Vulkan SDL3::SDL3)
+target_compile_options(kz_gpu PRIVATE ${KZ_RT_OPTS})
+target_compile_definitions(kz_gpu PUBLIC KZ_RUNTIME)
+
+file(GLOB RUNTIME_SRC CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/runtime/src/*.cpp)
+foreach(f ${KZ_WINDOWS_ONLY})
+  list(REMOVE_ITEM RUNTIME_SRC ${CMAKE_SOURCE_DIR}/runtime/src/${f}.cpp)
+endforeach()
+file(GLOB MAC_SRC CONFIGURE_DEPENDS ${KZ_MAC}/*.cpp ${KZ_MAC}/*.mm)
+add_executable(kz2 ${RUNTIME_SRC} ${MAC_SRC})
+target_compile_options(kz2 PRIVATE ${KZ_RT_OPTS})
+target_link_libraries(kz2 PRIVATE kz_gpu kz_ppu kz_spu
+  "-framework CoreFoundation" "-framework CoreText" "-framework CoreGraphics" "-framework VideoToolbox" "-framework CoreMedia"
+  "-framework CoreVideo" "-framework AudioToolbox" "-framework CoreAudio" "-framework AppKit" "-framework QuartzCore" "-framework Metal")
+target_link_options(kz2 PRIVATE -Wl,-stack_size,0x1000000) # 16 MiB for the main thread, as -STACK on Windows
+
+# ---- tests that need no game: tests/macos/run.sh builds them on its own as well
+add_executable(test_win32 EXCLUDE_FROM_ALL tests/macos/test_win32.cpp ${KZ_MAC}/win32.cpp)
+target_include_directories(test_win32 PRIVATE runtime/include ${KZ_MAC}/include)
+target_link_libraries(test_win32 PRIVATE "-framework CoreFoundation")

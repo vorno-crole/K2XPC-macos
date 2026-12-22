@@ -214,3 +214,16 @@ Dated, newest last. Lessons marked **(skill)** go into the porting skill at the 
   before the deadline and spins the rest, a margin sized for Windows. Phase 5: give the vertical blank thread the time-constraint
   policy, or widen the margin, and measure frame times.
 - 22 Dec. `<mach/thread_state.h>` declares `thread_get_register_pointer_values` without `extern "C"`. Include it inside one.
+- 22 Dec. **(skill)** Leaving a Windows-only file out of the macOS build and replacing it is only safe when nothing in it
+  registers itself. Here `input.cpp` and `font.cpp` register PS3 library functions through static objects (`HLE(cellPadGetData)`,
+  `HLE(cellFontOpenFontset)` and so on), and `kbm.cpp` holds 22 of the game's own functions that K2XPC replaces (`HOOK(000819E8)`).
+  The link showed the hooks, but registrations would only have failed in play ("unimplemented import"). So grep left-out files for
+  self-registration before replacing them. These three keep their logic and get `__APPLE__` branches for their input source.
+- 22 Dec. The generated `generated/spu/CMakeLists.txt` hard-codes clang-cl flags (`/O2`, `/arch:AVX2`). The macOS build lists the
+  SPU files itself.
+- 22 Dec. Vulkan on macOS needs `VK_KHR_portability_enumeration` and `VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR` on every
+  instance, including the probe in `gpu_integrated()`, or MoltenVK is not offered. `VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME` is
+  in the beta header: name the extension by its string. The surface is made through our own loader (`vkCreateMetalSurfaceEXT`
+  on SDL's `CAMetalLayer`), not `SDL_Vulkan_CreateSurface`, because SDL may load a different `libvulkan`.
+- 22 Dec. A Python edit that replaced text up to a line's middle left `#endif if (caps2) ...` on one line, and the preprocessor
+  ignores everything after `#endif`. When inserting preprocessor lines, end them with a newline of their own.
