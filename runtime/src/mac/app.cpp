@@ -85,7 +85,9 @@ static void handle(const SDL_Event& e) {
 // The process's main thread: the runtime's main runs on a thread of its own; this one serves the window until it ends.
 static std::atomic<bool> game_done{ false }; static int game_code;
 struct Args { int argc; char** argv; };
+void kz_mac_latency_critical(); // activity.mm
 int main(int argc, char** argv) {
+    kz_mac_latency_critical(); // no App Nap, no timer coalescing (docs/MACOS.md)
     // MoltenVK encodes Metal on its own queue thread (docs/MACOS.md): set before the driver loads, unless the player chose otherwise
     setenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", "0", 0);
     // The MoltenVK beside kz2, built with K2XPC's patches (tools/macos/build_moltenvk.sh), unless the player names a driver themselves

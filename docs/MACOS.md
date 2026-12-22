@@ -342,3 +342,16 @@ v1.4.2 (Apache-2.0, its LICENSE beside the library) with the patches in `tools/m
   readable textures (`convert()` with `ms_to_texel.frag`, gpu/surface.cpp) average 0.15-1 ms but reach **80-140 ms**, as do the
   copy groups before them. A Metal System Trace agrees: single render encoders of 44 and 117 ms. Converting the whole surface
   instead of the changed part (`KZ_PART_CONVERT=0`) changes nothing; the renderer never makes the GPU wait on the CPU.
+- 22 Dec. **The slow passes, narrowed down.** A Metal System Trace with the patched MoltenVK sorts render encoders into two classes:
+  ~1.2 ms (most), and a near-constant **~40 ms** (82 in 5 s, up to 117 ms), reported on other hardware channels ("ComputeUQ5",
+  "Channel 7") than the graphics one. The unpatched MoltenVK has them too (p95 56 ms, longest 100 ms). Ruled out, each measured:
+  the CPU (~1 of 8 cores used); GPU power management (`ioreg` IOAccelerator `PerformanceStatistics`: core clock 2,650 MHz, its
+  maximum, at ~16 % utilisation); MoltenVK's barrier fences (`MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0`: no change); my MoltenVK
+  patch (the same with Homebrew's); partial conversions (`KZ_PART_CONVERT=0`); App Nap and timer coalescing (kz2 now declares a
+  latency-critical activity, `runtime/src/mac/activity.mm`: no change). MoltenVK's synchronous submission
+  (`MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=1`) makes every frame ~300-400 ms, with either MoltenVK: something costs a fixed delay per
+  command buffer.
+- 22 Dec. **(skill)** Polling the GPU driver's statistics (`ioreg -c IOAccelerator`) twice a second slowed the game from ~37 to 4.6
+  fps: read them sparingly, or not during a timing run.
+- 22 Dec. The benchmark stretch of the user's save is the scripted opening on the cruiser, with in-game cut scenes (30 fps by
+  default) whose timing varies: the same settings gave 16.5 and 37 fps. Timing needs a scene of play from a later checkpoint.
