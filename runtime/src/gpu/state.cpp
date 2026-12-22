@@ -299,7 +299,13 @@ static u32 attr_bytes(u32 type, u32 size) { switch (type) { case VT_S1: case VT_
 
 struct IndexOut { u32 off = 0, count = 0; u8 bytes = 0; u32 lo = 0, hi = 0; VkPrimitiveTopology topo{}; };
 static std::vector<u32> scratch, lists;
-static VkPrimitiveTopology native_topology(u32 p) { switch (p) { case 1: return VK_PRIMITIVE_TOPOLOGY_POINT_LIST; case 2: return VK_PRIMITIVE_TOPOLOGY_LINE_LIST; case 4: return VK_PRIMITIVE_TOPOLOGY_LINE_STRIP; case 5: return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; case 6: return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP; case 7: case 10: return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN; default: return VK_PRIMITIVE_TOPOLOGY_MAX_ENUM; } }
+static VkPrimitiveTopology native_topology(u32 p) { switch (p) { case 1: return VK_PRIMITIVE_TOPOLOGY_POINT_LIST; case 2: return VK_PRIMITIVE_TOPOLOGY_LINE_LIST; case 4: return VK_PRIMITIVE_TOPOLOGY_LINE_STRIP; case 5: return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; case 6: return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP; 
+#if defined(__APPLE__) // MoltenVK draws fans through a compute pass of its own per draw: they become lists here (to_lists), as on the earlier Mac ports
+    case 7: case 10: return VK_PRIMITIVE_TOPOLOGY_MAX_ENUM;
+#else
+    case 7: case 10: return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+#endif
+     default: return VK_PRIMITIVE_TOPOLOGY_MAX_ENUM; } }
 // Turns one run of indices into list primitives.
 static void to_lists(const u32* v, u32 n, std::vector<u32>& o) {
     auto tri = [&](u32 a, u32 b, u32 c) { o.push_back(a); o.push_back(b); o.push_back(c); };
@@ -307,7 +313,12 @@ static void to_lists(const u32* v, u32 n, std::vector<u32>& o) {
     case 1: o.insert(o.end(), v, v + n); break; case 2: o.insert(o.end(), v, v + n / 2 * 2); break;
     case 3: case 4: for (u32 i = 1; i < n; i++) { o.push_back(v[i - 1]); o.push_back(v[i]); } if (prim == 3 && n > 2) { o.push_back(v[n - 1]); o.push_back(v[0]); } break;
     case 5: o.insert(o.end(), v, v + n / 3 * 3); break; case 6: for (u32 i = 2; i < n; i++) if (i & 1) tri(v[i - 1], v[i - 2], v[i]); else tri(v[i - 2], v[i - 1], v[i]); break;
-    case 7: case 10: for (u32 i = 2; i < n; i++) tri(v[0], v[i - 1], v[i]); break; case 8: for (u32 i = 0; i + 3 < n; i += 4) { tri(v[i], v[i + 1], v[i + 2]); tri(v[i], v[i + 2], v[i + 3]); } break;
+#if defined(__APPLE__) // Vulkan's fan order, so that the winding and the provoking vertex are those of a native fan
+    case 7: case 10: for (u32 i = 2; i < n; i++) tri(v[i - 1], v[i], v[0]); break;
+#else
+    case 7: case 10: for (u32 i = 2; i < n; i++) tri(v[0], v[i - 1], v[i]); break;
+#endif
+    case 8: for (u32 i = 0; i + 3 < n; i += 4) { tri(v[i], v[i + 1], v[i + 2]); tri(v[i], v[i + 2], v[i + 3]); } break;
     case 9: for (u32 i = 0; i + 3 < n; i += 2) { tri(v[i], v[i + 1], v[i + 3]); tri(v[i], v[i + 3], v[i + 2]); } break;
     default: kz_fatal(nullptr, "gpu: primitive type %u", prim);
     }

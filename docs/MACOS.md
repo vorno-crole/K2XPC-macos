@@ -240,3 +240,29 @@ Dated, newest last. Lessons marked **(skill)** go into the porting skill at the 
   fine to boot with, but aiming wants GameController's `GCMouse` or IOKit (phase 5).
 - 22 Dec. **(skill)** Event listeners that other threads add while the main thread walks them need fixed slots with an atomic
   count, not a growing vector.
+- 22 Dec. **First start.** Without graphics (`KZ_GPU=null KZ_MUTE=1`): 60 s at 60 fps, SPURS on 6 SPUs with 9 workloads, the
+  disc read from a mounted ISO and the update from an SMB share, audio without underruns, saves written, and a clean quit on
+  SIGINT through the console handler. With the window: the game's first-start language menu at 60 fps, 3.7 ms of GPU time and
+  254 draws a frame. MoltenVK warns on every pipeline that Metal cannot disable primitive restart; harmless, since the renderer
+  resolves restart indices itself and rebases indices below 0xFFFF.
+- 22 Dec. **(skill)** **Triangle fans broke the game's text.** Killzone 2 draws its menu font as filled outlines with fans and
+  polygons; through MoltenVK's fan emulation the letters came out as spiky fragments, every frame. Drawing fans and polygons
+  as triangle lists (in Vulkan's fan order, i-1, i, 0, so that winding and provoking vertex are those of a native fan) fixed it
+  at once. The skill listed fans as a speed trap only: it is also a correctness trap. Convert them before looking anywhere else.
+- 22 Dec. Capabilities through MoltenVK 1.4.2 on the RX 6600 XT, measured (`vkcaps.sh` and `vulkaninfo`): logicOp,
+  depthBounds, geometry shaders, float64, wide lines and the six 16-bit packed formats are missing, as are conditional rendering,
+  custom border colours and the provoking-vertex extension. Present: depth clamp, non-solid fill, sample-rate shading, BC
+  formats, anisotropy, extended dynamic state (1 and 3), push descriptors, present wait, memory budget.
+- 22 Dec. Shader preparation (`tools/shaders/prepare.py`) is plain Python and runs on the Mac as it is: 3,629 programs and
+  4,534 pipelines from the 1.29 EBOOT and the disc's archive (with `--patches` for update 1.28's data), 1 min 50 s over SMB.
+  `runtime/game/shaders/pipelines.k2x` is the list it fills in.
+
+## How to run
+
+Build (`cmake/macos.cmake`), translate the game code (`ppurecomp`, `spurecomp.py`) and prepare the shaders once:
+
+    python3 -E -s tools/shaders/prepare.py <disc>/PS3_GAME/USRDIR/data_ps3.psarc <update>/USRDIR/EBOOT.elf \
+        runtime/game/shaders/pipelines.k2x gamedata/shaders/programs.bin build/mac/gpu --jobs 8 --patches <update>/USRDIR/patch_data_ps3
+
+Then `KZ_DISC=<disc folder> tools/macos/play.sh <update folder> [user folder]`. A mounted ISO works as the disc folder.
+F11, Alt+Enter or Cmd+Ctrl+F switch between a window and fullscreen; F9 records a bug report.

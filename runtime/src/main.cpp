@@ -109,7 +109,11 @@ int main(int argc, char** argv) {
     // The executable must be the one the code was generated from, otherwise addresses do not line up.
     // The game module: built from the player's EBOOT by the launcher (game\\), or next to the exe by CMake; KZ_GAME_MODULE names another one
     std::wstring module; if (const wchar_t* e = _wgetenv(L"KZ_GAME_MODULE")) module = e; else { const auto root = game_install_root(); module = (std::filesystem::exists(root / "game/k2xpc_game.dll") ? root / "game/k2xpc_game.dll" : root / "k2xpc_game.dll").wstring(); } // built by the launcher, or by CMake next to the exe
+#if defined(__APPLE__) // the game code is linked into kz2 for now (docs/MACOS.md): no module, unless KZ_GAME_MODULE names one
+    if (const char* e = kz_game_attach(_wgetenv(L"KZ_GAME_MODULE") ? module.c_str() : nullptr)) { fprintf(stderr, "%s: %ls\n", e, module.c_str()); return 1; }
+#else
     if (const char* e = kz_game_attach(module.c_str())) { fprintf(stderr, "%s: %ls\n", e, module.c_str()); return 1; }
+#endif
     u32 code = ld32(g_mem + (u32)entry);
     if (code < kz_text_begin || code >= kz_text_end || !kz_func_table[(code - kz_text_begin) / 4]) { fprintf(stderr, "this EBOOT does not match the recompiled code\n"); return 1; }
     u32 named = 0, done = 0;
