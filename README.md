@@ -1,5 +1,18 @@
 <p align="center"><img src="assets/title.svg" alt="K2XPC: Killzone 2 on PC" width="760"></p>
 
+> **This repository: K2XPC on an Intel Mac (work in progress).** A private copy of [dodoflump/K2XPC](https://github.com/dodoflump/K2XPC)
+> with a native macOS port on the branch `macos-intel`, for Intel Macs with an AMD graphics card through MoltenVK. It does not run
+> on a Mac yet. Windows players: everything below is the original project's page and still applies.
+>
+> | | |
+> |---|---|
+> | Status | assessment done, memory design measured; porting started (see [docs/MACOS.md](docs/MACOS.md), "Phases") |
+> | Target | i7-9700K, Radeon RX 6600 XT, macOS 15.4, MoltenVK 1.4.2 |
+> | Read first | [docs/MACOS.md](docs/MACOS.md): requirements, measurements, risks, the Windows-only parts and their macOS replacements. [HANDOVER-macos.md](HANDOVER-macos.md): how to pick the work up on this machine |
+> | Remotes | `origin`: this repository. `upstream`: dodoflump/K2XPC, fetched for new releases only, never pushed to |
+>
+> The game itself is never part of this repository either: you need your own copy, as described below.
+
 **K2XPC runs Killzone 2 natively on Windows, built from your own copy of the game.** It is not an emulator: the game's original
 PS3 code (the main processor and all of its SPU programs) is translated into native x86-64 code on your PC, and its graphics run
 on a Vulkan renderer of our own. You get the original game, at the original engine's pace, at the frame rates and resolutions
