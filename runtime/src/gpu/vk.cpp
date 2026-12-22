@@ -353,6 +353,10 @@ static void swap_create() {
     // (it may tear): with MAILBOX NVIDIA's driver held a window to the monitor's refresh (144 of some 210 frames a second).
     auto has = [&](VkPresentModeKHR m) { return std::count(pm.begin(), pm.end(), m) != 0; }; present_free = port_settings().fps == -1;
     ci.presentMode = present_free && has(VK_PRESENT_MODE_IMMEDIATE_KHR) ? VK_PRESENT_MODE_IMMEDIATE_KHR : has(VK_PRESENT_MODE_MAILBOX_KHR) ? VK_PRESENT_MODE_MAILBOX_KHR : VK_PRESENT_MODE_FIFO_KHR;
+#if defined(__APPLE__) // MoltenVK has no MAILBOX, and FIFO made a frame that missed its refresh wait a whole one (frames in pairs, docs/MACOS.md). In a window
+    // the compositor keeps whole frames, and the engine already follows the display's refresh (display_link.mm): show each frame at once. Fullscreen keeps FIFO.
+    if (window_mode == 0 && has(VK_PRESENT_MODE_IMMEDIATE_KHR) && !getenv("KZ_FIFO")) ci.presentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+#endif
     { static int told = -1; if (told != (int)ci.presentMode) { told = (int)ci.presentMode; kz_log("display: %s", told == 0 ? "each frame is shown at once (UNCAPPED)" : told == 1 ? "the newest frame is shown at each refresh" : "frames wait for the refresh"); } }
 #if !defined(__APPLE__) // VK_EXT_full_screen_exclusive is Windows only
     VkSurfaceFullScreenExclusiveInfoEXT fe{ VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT }; VkSurfaceFullScreenExclusiveWin32InfoEXT fw{ VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_WIN32_INFO_EXT };

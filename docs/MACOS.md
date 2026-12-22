@@ -303,3 +303,11 @@ F11, Alt+Enter or Cmd+Ctrl+F switch between a window and fullscreen; F9 records 
 - 22 Dec. Next for speed: MoltenVK 1.4.2 sums visibility results in `MVKOcclusionQueryCommandEncoderState::endMetalRenderPass`
   (`MVKCommandEncoderState.mm`). Summing once per command buffer, or before a query is read or reset, would remove most of those
   switches; it needs a MoltenVK built from source (Apache 2.0) and shipped beside kz2.
+- 22 Dec. **Film stutter: present at once in a window.** With the engine following the display, FIFO still showed the film's
+  frames in pairs for the user (median 31.6 ms at an average of 16.7). MoltenVK offers FIFO and IMMEDIATE only; in a window the
+  compositor keeps frames whole, so macOS now presents at once there (`KZ_FIFO=1` brings FIFO back). Film with the window in front:
+  95th percentile 33.7 ms (FIFO) -> 17.5 ms. Fullscreen keeps FIFO.
+- 22 Dec. **(skill)** **A test window that is not in front hides presentation stutter.** macOS does not hold a hidden window's
+  frames to the refresh, so FIFO looked perfect in test runs with `KZ_FOCUS=0` and stuttered for the player. Time presentation with
+  the window raised. And a fresh profile never reaches the intro film (it stops at the language menu): test with a copy of a real
+  profile.
