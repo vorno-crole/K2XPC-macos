@@ -329,3 +329,16 @@ v1.4.2 (Apache-2.0, its LICENSE beside the library) with the patches in `tools/m
 - 22 Dec. **(skill)** Building MoltenVK from source on an Intel Mac: `fetchDependencies --macos` 6.5 min, `make macos` 1.2 min
   (universal dylib). Ship it beside the executable with an ICD json that says `is_portability_driver`, and set `VK_DRIVER_FILES`
   from the program; `VK_LOADER_DEBUG=driver` shows which one the loader really took.
+- 22 Dec. **The CPU is not the limit.** In the mission the game uses ~0.5-1 of 8 cores (`top`). A 5 s `sample` of the process: the
+  engine's main thread spends ~83 % in `sys_timer_usleep` called from `sub_00048AE8`, which polls an RSX label (table at
+  [0xFE1180 + 20], stride [+24]) until it reaches a value: the engine waiting for the GPU to catch up. With the conditional-rendering
+  waits in place, the queue thread sits in `conditional()` -> `batch_wait()` -> `vkWaitForFences` 74 % of the time; without them
+  (`KZ_COND=late`) it idles. SPU workers idle in `__ulock_wait2`.
+- 22 Dec. `KZ_TIMELINE=<flip>` (it switches on per-job timing and slows the game, but keeps the order): labels went "held" at 0.8 ms
+  and "late" at 90.5 ms, behind **one GPU batch of 69 ms** (`gpu batch` events); the batches around it took 1-3 ms. The averages
+  (12-19 ms of GPU a frame) hid it.
+- 22 Dec. **(skill)** **Averages hide the frames that matter.** `KZ_GPU_PASSES` now also prints each pass's longest time. The
+  game's own passes stay under 5 ms at their longest; **K2XPC's conversions of the two 2x multisampled colour targets** to
+  readable textures (`convert()` with `ms_to_texel.frag`, gpu/surface.cpp) average 0.15-1 ms but reach **80-140 ms**, as do the
+  copy groups before them. A Metal System Trace agrees: single render encoders of 44 and 117 ms. Converting the whole surface
+  instead of the changed part (`KZ_PART_CONVERT=0`) changes nothing; the renderer never makes the GPU wait on the CPU.
