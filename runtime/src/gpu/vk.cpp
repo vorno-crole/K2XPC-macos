@@ -155,6 +155,7 @@ void batch_submit() {
 }
 u64 stat_gpu_ns;
 // KZ_GPU_PASSES=FROM,SECONDS[,FILE]: the GPU's time for each render pass and each group of copies (the time from the end of the one before), summed by target and size.
+extern const bool kz_no_query = getenv("KZ_NO_QUERY") != nullptr; // tests: no occlusion queries reach the GPU; every count reads as 100000 pixels (state.cpp)
 static constexpr u32 MARKS = 1024; static double marks_from, marks_for; static char marks_file[200] = "build/runs/passes.txt"; const bool marks_on = [] { const char* e = getenv("KZ_GPU_PASSES"); return e && sscanf(e, "%lf,%lf,%199s", &marks_from, &marks_for, marks_file) >= 2; }();
 struct PassTime { u64 ns = 0, longest = 0; u32 n = 0, draws = 0; }; static std::map<std::array<u32, 5>, PassTime> pass_times; static u64 marks_t0 = gcm_time_ns(), marks_flips; static std::map<u32, const char*>* names;
 static void marks_read(Batch& b) {
@@ -393,8 +394,8 @@ static void record_draws(VkCommandBuffer cb, Batch& b) {
         vkCmdBeginRenderPass(cb, &bi, VK_SUBPASS_CONTENTS_INLINE); in_pass = true; pass_index = c.index; pass_draws = draws_seen; pass_w = p.w; pass_h = p.h; vz0 = -1; break; }
     case Cmd::END: vkCmdEndRenderPass(cb); in_pass = false; if (marks_on) mark(1ull << 63 | (u64)(draws_seen - pass_draws) << 16 | pass_index); break;
     case Cmd::FN: b.fns[c.index](cb); if (marks_on && !in_pass) mark(1ull << 62 | c.index); pipe = VK_NULL_HANDLE; tex = VK_NULL_HANDLE; vs = ~0u; fresh = true; vz0 = -1; break; // may have bound its own state
-    case Cmd::QUERY: vkCmdBeginQuery(cb, b.queries, c.index, vk.feat.occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0); break;
-    case Cmd::QUERY_END: vkCmdEndQuery(cb, b.queries, c.index); break;
+    case Cmd::QUERY: if (kz_no_query) break; vkCmdBeginQuery(cb, b.queries, c.index, vk.feat.occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0); break;
+    case Cmd::QUERY_END: if (kz_no_query) break; vkCmdEndQuery(cb, b.queries, c.index); break;
     case Cmd::DRAW: {
         const DrawCmd& d = b.draws[c.index]; const DrawState& n = d.s; draws_seen++;
         VkPipeline p = d.pipe->ready.load(std::memory_order_acquire) ? d.pipe->p.load() : pipeline_wait(d.pipe);

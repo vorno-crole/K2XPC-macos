@@ -355,3 +355,28 @@ v1.4.2 (Apache-2.0, its LICENSE beside the library) with the patches in `tools/m
   fps: read them sparingly, or not during a timing run.
 - 22 Dec. The benchmark stretch of the user's save is the scripted opening on the cruiser, with in-game cut scenes (30 fps by
   default) whose timing varies: the same settings gave 16.5 and 37 fps. Timing needs a scene of play from a later checkpoint.
+- 22 Dec. **The beach (Corinth Sands), a repeatable scene of play: 7.3-8.5 fps**, against ~37 on the cruiser. The benchmark
+  (`tools/macos/bench.py`) now starts from a checkpoint with or without a scene. Per frame (`KZ_SLOW=0.01`, which now also counts
+  indices, vertex ranges and vertex bytes): ~1,500 draws, ~47 passes, ~17 batches, **GPU 123 ms**, of which the CPU waits 116 ms on
+  the GPU. Frames of ~930 draws take 19 ms of GPU, frames of ~1,670 take 222 ms: the cost grows far faster than the work.
+  The user saw the same on the cruiser: looking out of the window (sky, few objects) runs above 60 fps, looking back inside 10-20.
+- 22 Dec. **(skill)** **Test what the slow GPU time scales with, by taking things away.** Measured at the beach:
+  | run | fps | GPU ms a frame | |
+  |---|---|---|---|
+  | as is (2560x1440) | 7.3-8.5 | 109-123 | |
+  | 1280x720 | 8.2 | 149 | **not pixels**: resolution changes nothing |
+  | MSAA off (`KZ_MSAA=1`) | 3.4 | 292 | worse: 80 passes a frame instead of 47 |
+  | no shadow-map draws (`KZ_SKIP_DRAWS=2048x2048c0,512x512c0`) | 14.2 | 69 | batches 17 -> 12.8 |
+  | no G-buffer draws (`KZ_SKIP_DRAWS=2560x1440c4`) | 12.5 | 71 | batches 17 -> 12.8 |
+  | no lighting draws (`KZ_SKIP_DRAWS=2560x1440c1`) | 8.5 | 122 | 15 fewer passes, no change |
+  | no occlusion queries on the GPU (`KZ_NO_QUERY=1`, all counts "visible") | 6.7 | 148 | not the queries |
+
+  Also ruled out: vertex load (~1.5 million indices a frame, largest draw 13,000: ordinary), video memory (`ioreg`
+  `PerformanceStatistics`: 2.3 GB of 8 free throughout, `vramEvictionWaitTime` 0, nothing paged in or out). A Metal System Trace
+  (`tools/macos/metal_intervals.py` sums one by encoder) shows single render encoders, and even texture-upload blits
+  (`vkCmdCopyBufferToImage`), "active" for **~23, ~41-45 or ~112-116 ms**, back to back; a texture upload cannot take 41 ms of work.
+  Taking away the draw-heavy passes (shadows, G-buffer) helps, the pixel-heavy one (lighting) does not; the GPU time follows the
+  number of submissions and their dependencies rather than any one kind of work. Not settled: what the encoders wait for inside
+  the GPU. Candidates: Metal's automatic hazard tracking between encoders on different hardware channels (MoltenVK's resources are
+  tracked, and the whole ring is one buffer that copies write and every draw reads), or a fixed cost per command buffer (see
+  `MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=1` above). The Instruments shader profiler records nothing on this AMD GPU.

@@ -23,7 +23,7 @@ void aside_write(u32 ea, u32 size, const char* what);                  // call b
 void guest_write(u32 ea, u32 size);                                    // call before the renderer itself writes guest memory
 bool transfer_method(u32 m, u32 v, bool run = true);                                  // transfer.cpp: the classes on subchannels 1 to 6; false when unknown
 
-struct FrameStats { u32 draws, clears, passes, batches; u64 decode_ns; };
+struct FrameStats { u32 draws, clears, passes, batches; u64 decode_ns; u64 indices, range, vbytes; u32 most; }; // the last four for KZ_SLOW: indices or vertices drawn, vertex ranges, vertex bytes, the largest draw
 extern FrameStats frame_stats;
 
 struct VulkanOptions { bool window = true, validate = false, load_programs = true; std::string cache_dir; u32 height = 720, width = 0; };                              // height: lines of the internal resolution

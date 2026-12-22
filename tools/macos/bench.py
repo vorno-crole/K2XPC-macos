@@ -2,7 +2,7 @@
 # A windowless, muted run from the save's checkpoint: CONTINUE, the scene skipped, then 8 s still, 8 s of slow turns with the mouse,
 # 8 s of fire, 8 s of walking. Prints the frame times of those 32 s, and keeps the log in build/mac/runs/NAME.
 # SAVE_USERDATA: a user folder whose dev_hdd0 (the saves) is COPIED into the run's own; the original is never written.
-# The disc: KZ_DISC (a mounted ISO's folder). H (height, 1440), FPS (limit, 240) from the environment. Refuses to start while kz2 runs.
+# The disc: KZ_DISC (the folder holding PS3_GAME). H (height, 1440), FPS (limit, 240) from the environment. Refuses to start while kz2 runs.
 import os, sys, time, subprocess, shutil, re
 os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 name, save, update = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -31,14 +31,19 @@ def fail(w): p.kill(); print(name, 'stuck:', w); sys.exit(1)
 try:
     wait('lets the film be skipped', 90) or fail('intro'); time.sleep(.5)
     tap('escape', .7); tap('enter', 1.5)
+    loaded = lambda: text().count('thread ended: Loading Screen Thread') >= 2  # the level's loading screen, then the checkpoint's
     for _ in range(12):                                         # title, main menu, CAMPAIGN, CONTINUE: until the level loads
         tap('enter', 1.4)
-        if re.search('a cut scene', text()): break
-    wait('a cut scene', 120) or fail('loading'); time.sleep(1.5)
-    for _ in range(40):                                         # some scenes take a while before they can be skipped
-        tap('enter', .85)
-        if 'kbm: play' in text(): break
-    else: fail('the scene')
+        if re.search('a cut scene', text()) or loaded(): break
+    t = time.time()
+    while not loaded() and time.time() - t < 120: time.sleep(.2)
+    loaded() or fail('loading')
+    if wait('a cut scene', 10):                                 # a checkpoint that starts with a scene (the cruiser); the beach starts in play
+        time.sleep(1.5)
+        for _ in range(40):                                     # some scenes take a while before they can be skipped
+            tap('enter', .85)
+            if 'kbm: play' in text(): break
+        else: fail('the scene')
     time.sleep(3); b = time.perf_counter_ns()
     time.sleep(8)
     for k in range(4): hold('look/%d/0' % (400 if k % 2 == 0 else -400), 2)

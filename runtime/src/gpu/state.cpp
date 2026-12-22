@@ -129,7 +129,7 @@ static void closing() { // the current batch is about to be submitted
     pass_end();
     if (!mirror_copies.empty()) { cur->pre.push_back([c = std::move(mirror_copies)](VkCommandBuffer cb) { vkCmdCopyBuffer(cb, ring.b, vmem.b, (u32)c.size(), c.data()); }); mirror_copies.clear(); }
     if (!tally_slots.empty()) {
-        cur->done.push_back([b = cur, t = std::move(tally_slots), per = std::move(tally_div)] { std::vector<u64> v(t.size()); VKC(vkGetQueryPoolResults(vk.dev, b->queries, 0, (u32)t.size(), v.size() * 8, v.data(), 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT)); for (size_t i = 0; i < t.size(); i++) { t[i]->sum += (v[i] * 2 + per[i] - 1) / per[i]; t[i]->open--; } deliver(); });
+        cur->done.push_back([b = cur, t = std::move(tally_slots), per = std::move(tally_div)] { std::vector<u64> v(t.size(), 100000); extern const bool kz_no_query; if (!kz_no_query) VKC(vkGetQueryPoolResults(vk.dev, b->queries, 0, (u32)t.size(), v.size() * 8, v.data(), 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT)); for (size_t i = 0; i < t.size(); i++) { t[i]->sum += (v[i] * 2 + per[i] - 1) / per[i]; t[i]->open--; } deliver(); });
         tally_slots.clear(); tally_div.clear();
     }
     frame_stats.batches++;
@@ -432,6 +432,7 @@ static void draw_now() {
         u32 count = imm ? imm : stride ? (u32)inline_words.size() * 4 / stride : 0; if (!count) return; batches_.assign(1, { 0, count }); indexed_batches = false; inline_index.clear();
     }
     part_at = __rdtsc(); if (!gather(ix)) return;
+    frame_stats.indices += ix.count; frame_stats.range += ix.hi - ix.lo; frame_stats.most = std::max(frame_stats.most, ix.count);
     lap(0);
 
     // programs
@@ -452,6 +453,10 @@ static void draw_now() {
     PipeKey k; memset(&k, 0, sizeof k); k.vprog = vprog->id; k.fprog = fprog->id; u32 slots = 0; static const bool every = [] { const char* e = getenv("KZ_FP_EVERY_OUTPUT"); return !e || *e != '0'; }(); for (int i = 0; i < target_count(); i++) if (write_mask(i) && (every || fi.out_mask >> i & 1)) slots |= 1u << i; // RSX writes an enabled target's output register even when the program leaves it alone (docs/RENDERER.md)
     bool z_test = R(DEPTH_TEST) & 1, z_write = z_test && R(DEPTH_WRITE) & 1, st_test = R(STENCIL_TEST) & 1, bounds = R(BOUNDS_TEST) & 1; u32 zfmt = R(RT_FORMAT) >> 5 & 7; if (zfmt == 1) st_test = false;
     Targets t = targets(slots, z_test || st_test || bounds); t.writes_depth = z_write; DrawCmd dc{}; region(t, true, dc.s.scissor); if (!dc.s.scissor.extent.width) return;
+    { // tests: KZ_SKIP_DRAWS=WxHcN[,..]: leaves out the draws into passes of that size (pw x ph) with N colour targets, to find which costs the GPU time
+        struct Skip { u32 w, h, c; }; static const std::vector<Skip> skips = [] { std::vector<Skip> v; if (const char* e = getenv("KZ_SKIP_DRAWS")) for (const char* q = e; *q;) { Skip k{}; if (sscanf(q, "%ux%uc%u", &k.w, &k.h, &k.c) == 3) v.push_back(k); const char* n = strchr(q, ','); if (!n) break; q = n + 1; } return v; }();
+        if (!skips.empty()) { u32 c = 0; for (Surface* x : t.color) c += x != nullptr; for (const Skip& k : skips) if (k.w == t.pw && k.h == t.ph && k.c == c) return; }
+    }
     for (Surface* s : t.color) if (s) surface_prepare(s, false); if (t.depth) surface_prepare(t.depth, false);
 
     lap(2);
@@ -478,7 +483,7 @@ static void draw_now() {
         static_assert(sizeof a == 4); memcpy(k.attr[n], &a, 4);
     }
     for (u32 b = 0; b < nbl; b++) vbytes += bl[b].e - bl[b].s + 8192; vbytes += (u64)imm * 256 + inline_words.size() * 4 + 16 * 16;
-    ring_room(vbytes + (u64)ix.count * 4 + 65536, vbytes);
+    frame_stats.vbytes += vbytes; ring_room(vbytes + (u64)ix.count * 4 + 65536, vbytes);
 
     for (u32 b = 0; b < nbl; b++) { // after this, off is the place of address 0 of the block in vertex memory, modulo 2^32
         u32 s = bl[b].s, n = bl[b].e - bl[b].s; guest_read(s, n);
@@ -809,7 +814,7 @@ void backend_flip(u32 offset, u32 pitch, u32 w, u32 h) {
     if (now - since > 1000000000ull) { char t[160]; snprintf(t, sizeof t, "Killzone 2 - %.1f fps, %u draws, %u passes, %u batches%s", since ? frames * 1e9 / (now - since) : 0.0, frame_stats.draws, frame_stats.passes, frame_stats.batches, pipeline_pending() ? ", compiling" : ""); set_window_title(t); since = now; frames = 0; }
     static const double slow = [] { const char* e = getenv("KZ_SLOW"); return e ? atof(e) : 0.0; }(); if (slow) { // KZ_SLOW=ms: logs what was done in frames longer than that, next to the usual
         static u64 o[20]; const double k = 1e3 * ((now - ns0) / 1e9) / (double)(__rdtsc() - tsc0) * 1e0; u64 v[20] = { stat_texture_hashes, stat_texture_uploads, stat_texture_bytes >> 10, stat_write_faults.load(), stat_read_faults.load(), stat_pipelines, stat_waits, stat_wait_us, stat_surface_loads, stat_flushes, stat_takeovers, stat_gpu_ns / 1000, draw_cycles, part[0], part[1], part[2], part[3], part[4], part[5] };
-        double ms = (now - last_flip_ns) / 1e6; if (flip_count > 10 && (ms > slow || flip_count % 200 == 0)) kz_log("frame %llu: %.1f ms; %u draws, %u clears, %u passes, %u batches; hashes %llu, uploads %llu (%llu KB), write faults %llu, read faults %llu, pipelines %llu, waits %llu (%llu us), loads %llu, flushes %llu, takeovers %llu, gpu %llu us; draw() %.2f ms: indices %.2f, programs %.2f, targets %.2f, textures %.2f, vertices %.2f, state %.2f", flip_count, ms, frame_stats.draws, frame_stats.clears, frame_stats.passes, frame_stats.batches, v[0] - o[0], v[1] - o[1], v[2] - o[2], v[3] - o[3], v[4] - o[4], v[5] - o[5], v[6] - o[6], v[7] - o[7], v[8] - o[8], v[9] - o[9], v[10] - o[10], v[11] - o[11], (v[12] - o[12]) * k, (v[13] - o[13]) * k, (v[14] - o[14]) * k, (v[15] - o[15]) * k, (v[16] - o[16]) * k, (v[17] - o[17]) * k, (v[18] - o[18]) * k);
+        double ms = (now - last_flip_ns) / 1e6; if (flip_count > 10 && (ms > slow || flip_count % 200 == 0)) kz_log("frame %llu: %.1f ms; %u draws (%llu indices, ranges %llu, vertex bytes %llu KB, largest %u), %u clears, %u passes, %u batches; hashes %llu, uploads %llu (%llu KB), write faults %llu, read faults %llu, pipelines %llu, waits %llu (%llu us), loads %llu, flushes %llu, takeovers %llu, gpu %llu us; draw() %.2f ms: indices %.2f, programs %.2f, targets %.2f, textures %.2f, vertices %.2f, state %.2f", flip_count, ms, frame_stats.draws, frame_stats.indices, frame_stats.range, frame_stats.vbytes >> 10, frame_stats.most, frame_stats.clears, frame_stats.passes, frame_stats.batches, v[0] - o[0], v[1] - o[1], v[2] - o[2], v[3] - o[3], v[4] - o[4], v[5] - o[5], v[6] - o[6], v[7] - o[7], v[8] - o[8], v[9] - o[9], v[10] - o[10], v[11] - o[11], (v[12] - o[12]) * k, (v[13] - o[13]) * k, (v[14] - o[14]) * k, (v[15] - o[15]) * k, (v[16] - o[16]) * k, (v[17] - o[17]) * k, (v[18] - o[18]) * k);
         memcpy(o, v, sizeof o); }
     static FILE* times = [] { const char* e = getenv("KZ_FRAMES"); return e ? fopen(e, "wb") : nullptr; }(); if (times) { fwrite(&now, 8, 1, times); fflush(times); } // KZ_FRAMES=file: the time of every flip in ns
     if (flip_count <= 3 || flip_count % 600 == 0 || (trace && flip_count % 50 == 0)) kz_log("gpu: flip %llu, %.2f us per draw, GPU %.2f ms per frame, buffer %08X, %u draws, %u clears, %u passes, %u batches; waits %llu (%llu us), surface loads %llu, copies to guest %llu, takeovers %llu, texture checks %llu, uploads %llu (%llu KB), write faults %llu, pipelines %llu (%llu stalls, %llu us)", flip_count, us_per_draw(), [] { static u64 n, f; double v = (stat_gpu_ns - n) / 1e6 / std::max<u64>(flip_count - f, 1); n = stat_gpu_ns; f = flip_count; return v; }(), offset, frame_stats.draws, frame_stats.clears, frame_stats.passes, frame_stats.batches, stat_waits, stat_wait_us, stat_surface_loads, stat_flushes, stat_takeovers, stat_texture_hashes, stat_texture_uploads, stat_texture_bytes >> 10, stat_write_faults.load(), stat_pipelines, stat_pipeline_stalls.load(), stat_pipeline_stall_us);
