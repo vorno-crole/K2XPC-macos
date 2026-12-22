@@ -11,6 +11,9 @@
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <mach/mach_vm.h>
+extern "C" {
+#include <mach/thread_state.h> // declared without extern "C" in the SDK
+}
 #include <mutex>
 #include <os/os_sync_wait_on_address.h>
 #include <pthread/qos.h>

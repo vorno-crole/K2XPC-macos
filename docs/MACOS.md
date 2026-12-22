@@ -204,3 +204,13 @@ Dated, newest last. Lessons marked **(skill)** go into the porting skill at the 
   emulating Windows vectored exception handlers: build the `EXCEPTION_RECORD` from the signal (`__es.__err` bit 1 = write, bit 4 =
   instruction fetch), call the handlers in order, return on `EXCEPTION_CONTINUE_EXECUTION`. Give each thread a signal stack, or a
   stack overflow cannot be reported.
+- 22 Dec. `tests/macos/run.sh` tests the compatibility layer (fibers, fault handlers from 8 threads, events, timers,
+  `WaitOnAddress`, condition variables, cmpxchg16b, files, time, UTF-8, memory, SHA-256): all pass, three runs out of three. A
+  fiber switch takes 11 ns, a `WaitOnAddress` round trip between two threads 0.7 to 5 µs, and `FlushProcessWriteBuffers` (page
+  protection) 2.6 to 3 µs.
+- 22 Dec. **(skill)** macOS timers are late by design (coalescing): a 2 ms `mach_wait_until` arrives on average 0.24 ms late,
+  0.68 ms at worst, and raising QoS to user-interactive does not change that (0.25 / 0.60). Only the time-constraint (real-time)
+  thread policy makes them precise: 0.03 ms on average, 0.11 at worst. K2XPC's frame pacing (`gcm.cpp`) sleeps until 0.5 to 0.6 ms
+  before the deadline and spins the rest, a margin sized for Windows. Phase 5: give the vertical blank thread the time-constraint
+  policy, or widen the margin, and measure frame times.
+- 22 Dec. `<mach/thread_state.h>` declares `thread_get_register_pointer_values` without `extern "C"`. Include it inside one.
