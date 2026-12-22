@@ -64,7 +64,10 @@ struct Vp : spvb::Builder {
     }
     Id i_(int32_t v) { return i(v); }
     // Vertex arithmetic must give identical positions in every pass that draws the same mesh, so nothing may be fused or reordered.
-    Id fop(spv::Op o, Id a, Id b) { Id r = op(o, t_f32, { a, b }); dec(r, spv::DecorationNoContraction); if (wild.count(a) || wild.count(b)) wild.insert(r); return r; }
+    // KZ_VP_EXACT=0 (tests): no NoContraction. On Metal each marked operation becomes a call to an unoptimised helper (SPIRV-Cross's spvFAdd and spvFMul are
+    // [[clang::optnone]]); the position is Invariant, which MoltenVK compiles with preserveInvariance, Metal's own guarantee of reproducible positions.
+    static inline const bool exact = [] { const char* e = getenv("KZ_VP_EXACT"); return !e || *e != '0'; }();
+    Id fop(spv::Op o, Id a, Id b) { Id r = op(o, t_f32, { a, b }); if (exact) dec(r, spv::DecorationNoContraction); if (wild.count(a) || wild.count(b)) wild.insert(r); return r; }
     Id add(Id a, Id b) { return fop(spv::OpFAdd, a, b); }
     // 0 * anything = 0, including infinity and NaN. Only products that can meet such a value pay for the test.
     Id mul(Id a, Id b) {

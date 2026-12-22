@@ -380,3 +380,16 @@ v1.4.2 (Apache-2.0, its LICENSE beside the library) with the patches in `tools/m
   the GPU. Candidates: Metal's automatic hazard tracking between encoders on different hardware channels (MoltenVK's resources are
   tracked, and the whole ring is one buffer that copies write and every draw reads), or a fixed cost per command buffer (see
   `MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=1` above). The Instruments shader profiler records nothing on this AMD GPU.
+- 23 Dec. **Three more ideas for the beach's GPU time, each measured in interleaved runs, none of them it:**
+  - **Splitting the ring.** Two rings in graphics memory taken in turn by batch, so a batch's copy never writes a buffer the previous
+    batch's draws still read: 6.6 and 7.4 fps, against 7.4 and 7.2 with one. Taken out again.
+  - **Metal's hazard tracking.** Buffer memory created untracked (a test switch in MoltenVK's `MVKDeviceMemory::getMTLResourceOptions`,
+    MoltenVK's own barrier fences ordering the work instead): 5.8 and 2.9 fps, against 7.7 tracked. Not kept.
+  - **Exact vertex arithmetic.** **(skill)** SPIRV-Cross writes every `NoContraction` add and multiply in Metal as a call to a
+    `[[clang::optnone]]` helper (`spvFAdd`, `spvFMul`); a position marked `Invariant` already makes MoltenVK compile with
+    `preserveInvariance`. Without the marks (`KZ_VP_EXACT=0`, gpu/shader_vp.cpp, new pipelines compiled): 7.2, 3.2, 7.9 fps, against
+    7.3. Not the cost here, but worth knowing on any port that marks vertex maths exact.
+
+  With the CPU's waits for conditional rendering gone (`KZ_COND=late`: 0.2 waits a frame instead of 13) a frame still takes ~145 ms of
+  GPU time: the GPU really is busy, not idle between round trips. Some runs fall into a mode of flat 260-350 ms frames (about 17-20
+  batches of ~15 ms each), whatever the setting: the same as with `MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=1`.
