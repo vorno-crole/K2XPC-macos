@@ -1,0 +1,82 @@
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdQueries.mm b/MoltenVK/MoltenVK/Commands/MVKCmdQueries.mm
+index 27b7189..8e510f7 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdQueries.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdQueries.mm
+@@ -114,6 +114,7 @@ VkResult MVKCmdResetQueryPool::setContent(MVKCommandBuffer* cmdBuff,
+ }
+ 
+ void MVKCmdResetQueryPool::encode(MVKCommandEncoder* cmdEncoder) {
++    cmdEncoder->_occlusionQueryState.flush(cmdEncoder);   // K2XPC: results that waited go in before the reset
+     cmdEncoder->resetQueries(_queryPool, _query, _queryCount);
+     _queryPool->resetResults(_query, _queryCount, cmdEncoder);
+ }
+@@ -143,6 +144,7 @@ VkResult MVKCmdCopyQueryPoolResults::setContent(MVKCommandBuffer* cmdBuff,
+ }
+ 
+ void MVKCmdCopyQueryPoolResults::encode(MVKCommandEncoder* cmdEncoder) {
++    cmdEncoder->_occlusionQueryState.flush(cmdEncoder);   // K2XPC: results that waited go in before they are copied
+     // What happens now depends on whether or not I was added before or after the query ended.
+     if (!_queryPool->areQueriesDeviceAvailable(_query, _queryCount) && mvkIsAnyFlagEnabled(_flags, VK_QUERY_RESULT_WAIT_BIT)) {
+         // Defer this until the queries will be done.
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+index 8c24deb..7498804 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+@@ -463,6 +463,8 @@ void MVKCommandEncoder::encodeCommandsImpl(MVKCommand* command) {
+ }
+ 
+ void MVKCommandEncoder::endEncoding() {
++	endCurrentMetalEncoding();
++	_occlusionQueryState.flush(this);   // K2XPC: the results that waited (MVKOcclusionQueryCommandEncoderState::flush)
+ 	endCurrentMetalEncoding();
+ 	finishQueries();
+ }
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h
+index 25e6017..e10e0fe 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h
+@@ -523,6 +523,10 @@ class MVKOcclusionQueryCommandEncoderState {
+ public:
+ 	void endMetalRenderPass(MVKCommandEncoder* cmdEncoder);
+ 
++	/** K2XPC: accumulates every query result still waiting, outside a render pass. Results now wait until the end of the command
++	 * buffer, a reset or a copy of the queries, or until the visibility buffer runs short, instead of after every render pass. */
++	void flush(MVKCommandEncoder* cmdEncoder);
++
+ 	/** Begins an occlusion query. */
+ 	void beginOcclusionQuery(MVKCommandEncoder* cmdEncoder, MVKOcclusionQueryPool* pQueryPool, uint32_t query, VkQueryControlFlags flags);
+ 
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
+index 7d16b94..2fda9b2 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
+@@ -1965,19 +1965,28 @@ void MVKOcclusionQueryCommandEncoderState::beginOcclusionQuery(MVKCommandEncoder
+ 
+ void MVKOcclusionQueryCommandEncoderState::endOcclusionQuery(MVKCommandEncoder* cmdEncoder, MVKOcclusionQueryPool* pQueryPool, uint32_t query) {
+ 	assert(_currentPool == pQueryPool && _currentQueryIndex == query && "Ended query that wasn't active!");
+-	_shouldAccumulate = true;
++	// K2XPC: a query that ends inside a render pass no longer forces accumulation at the end of that pass: its result waits in the
++	// visibility buffer (flush()). With a query open in nearly every pass, the compute pass after each render pass cost a game
++	// ~14 ms of GPU time a frame on an AMD GPU (render -> compute -> render ~46 times a frame).
+ 	if (cmdEncoder->_mtlRenderEncoder) {
+ 		nextMetalQuery(cmdEncoder);
+ 		_metalVisibilityResultMode = VisibilityResultModeNeedsUpdate;
+ 	} else {
+ 		// Called outside of a render pass
+ 		// Run accumulation immediately
++		_shouldAccumulate = true;
+ 		endMetalRenderPass(cmdEncoder);
+ 	}
+ 	_currentVisibilityResultMode = MTLVisibilityResultModeDisabled;
+ 	_currentPool = nullptr;
+ }
+ 
++void MVKOcclusionQueryCommandEncoderState::flush(MVKCommandEncoder* cmdEncoder) {
++	if (_mtlRenderPassQueries.empty()) { return; }
++	_shouldAccumulate = true;
++	endMetalRenderPass(cmdEncoder);
++}
++
+ void MVKOcclusionQueryCommandEncoderState::nextMetalQuery(MVKCommandEncoder* cmdEncoder) {
+ 	if (!isMetalVisibilityActive(_metalVisibilityResultMode))
+ 		return; // No draws were run

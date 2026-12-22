@@ -311,3 +311,21 @@ F11, Alt+Enter or Cmd+Ctrl+F switch between a window and fullscreen; F9 records 
   frames to the refresh, so FIFO looked perfect in test runs with `KZ_FOCUS=0` and stuttered for the player. Time presentation with
   the window raised. And a fresh profile never reaches the intro film (it stops at the language menu): test with a copy of a real
   profile.
+
+## MoltenVK
+
+kz2 loads the MoltenVK beside it (`build/mac/rel/libMoltenVK.dylib` with `MoltenVK_icd.json`), set by `runtime/src/mac/app.cpp`
+through `VK_DRIVER_FILES` before Vulkan starts, unless the player names a driver. `tools/macos/build_moltenvk.sh` builds it: MoltenVK
+v1.4.2 (Apache-2.0, its LICENSE beside the library) with the patches in `tools/macos/moltenvk/`:
+
+- `occlusion-accumulate.patch`: a query that ends inside a render pass no longer forces MoltenVK to sum the visibility results in
+  a compute pass after that render pass. The results wait in the visibility buffer and are summed at the end of the command buffer,
+  before a reset or copy of the queries, or when the buffer runs short (MoltenVK's own checks). 18 lines in 4 files.
+
+- 22 Dec. **The patch halves the mission's GPU time** (27 -> 12-19 ms a frame) with the same picture, but the benchmark's frame rate
+  stays at 37 fps: the 100-300 ms spikes are neither GPU time nor the conditional-rendering waits (`KZ_COND=late` takes those from
+  22,132 to 2,702 and the spikes stay). Next suspect: the CPU (8 threads; K2XPC gives 6 SPU workers from 8 threads on). Also: the
+  benchmark's stretch of the opening level includes in-game cut scenes, which run at 30 fps by default; a scene of play is needed.
+- 22 Dec. **(skill)** Building MoltenVK from source on an Intel Mac: `fetchDependencies --macos` 6.5 min, `make macos` 1.2 min
+  (universal dylib). Ship it beside the executable with an ICD json that says `is_portability_driver`, and set `VK_DRIVER_FILES`
+  from the program; `VK_LOADER_DEBUG=driver` shows which one the loader really took.

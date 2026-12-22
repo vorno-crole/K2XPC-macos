@@ -5,6 +5,8 @@
 #define SDL_MAIN_HANDLED // main() is ours: no SDL_main
 #include <SDL3/SDL_main.h>
 #include <SDL3/SDL_metal.h>
+#include <mach-o/dyld.h>
+#include <climits>
 #include <pthread.h>
 #include <algorithm>
 #include <atomic>
@@ -86,6 +88,14 @@ struct Args { int argc; char** argv; };
 int main(int argc, char** argv) {
     // MoltenVK encodes Metal on its own queue thread (docs/MACOS.md): set before the driver loads, unless the player chose otherwise
     setenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", "0", 0);
+    // The MoltenVK beside kz2, built with K2XPC's patches (tools/macos/build_moltenvk.sh), unless the player names a driver themselves
+    if (!getenv("VK_DRIVER_FILES") && !getenv("VK_ICD_FILENAMES")) {
+        char exe[4096]; uint32_t size = sizeof exe; char real[PATH_MAX];
+        if (!_NSGetExecutablePath(exe, &size) && realpath(exe, real)) {
+            std::string icd = real; icd = icd.substr(0, icd.rfind('/') + 1) + "MoltenVK_icd.json";
+            if (FILE* f = fopen(icd.c_str(), "r")) { fclose(f); setenv("VK_DRIVER_FILES", icd.c_str(), 1); }
+        }
+    }
     SDL_SetMainReady();
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMEPAD)) { fprintf(stderr, "FATAL: SDL cannot start: %s\n", SDL_GetError()); return 1; }
     static Args a{ argc, argv };
