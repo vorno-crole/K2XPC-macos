@@ -160,3 +160,47 @@ The recompilers, the shader translators and the generated code's headers use no 
   This is the quickest way to play; it is not a Mac port.
 - **The Windows build under Wine or CrossOver.** Wine passes Vulkan to MoltenVK, so the same logic op and depth bounds stops can
   happen. Whether Wine handles placeholder memory and the launcher's own compiler is unknown. Not tried.
+
+## How the runtime is ported
+
+- **Windows compatibility layer** (`runtime/src/mac/win32.h`, `win32.cpp`), found as `<windows.h>` through `runtime/src/mac/include`,
+  which is on the include path of macOS builds only. It covers what carries over with the same meaning: types, time, locks,
+  `WaitOnAddress`, threads, events, waitable timers, file handles, memory reserve and commit, vectored exception handlers, fibers,
+  BCrypt hashes. Anything outside what the runtime passes stops the program with a message (`kz_win32_unsupported`). Upstream
+  files stay as they are where the meaning carries over, which keeps rebases cheap.
+- **`__APPLE__` branches** where the behaviour differs: placeholder memory and shared views (`runtime.cpp`), the window.
+- **macOS files of their own** for what is all platform: window and input (SDL3), sound output (Core Audio), movies (VideoToolbox),
+  system font (Core Text), launcher, dialogs, updater, profilers.
+- **Game code linked into the program** for now: `kz_game_attach(nullptr)` already supports that (the Windows test programs use it).
+  A separate game module is a packaging step (phase 6): on macOS it would be a bundle linked with `-bundle_loader`, and the exe's
+  calls into it (`kz_game_link`, the `orig_*` hooks in `k2xpc_game.def`) would need `dlsym` stubs, since dyld binds every import
+  at launch.
+
+## What we learned
+
+Dated, newest last. Lessons marked **(skill)** go into the porting skill at the end.
+
+- 22 Dec. **(skill)** A Windows-only project with no Linux port: inventory its Windows use by compiling every file against
+  empty stand-ins for the Windows headers (`-ferror-limit=0`) and listing the undeclared names, per file. That gave 574 names, and
+  showed which files are all platform (the launcher: 124 names) and which need only basic types and locks (most core files: 1 to
+  20). About 20 files built untouched.
+- 22 Dec. **(skill)** A stand-in `windows.h` on the macOS include path keeps upstream files untouched where the meaning carries
+  over. On macOS `wchar_t` is 32 bits and `std::filesystem::path::c_str()` is `char`, so the path functions need both overloads.
+  Keep `DWORD`, `LONG` and `ULONG` at 32 bits as on Windows: code relies on them wrapping and on `FILETIME` halves.
+- 22 Dec. The generated game code needed only six macros on macOS: `__forceinline`, `__declspec(noinline / dllimport /
+  dllexport)`, `__vectorcall`, `__cdecl` (`kz/base.h`). `_setjmp` exists under that name in the macOS C library. Its
+  only warning is a harmless duplicate `inline` (`__forceinline inline`).
+- 22 Dec. ppurecomp and spurecomp are fully portable. On the Mac they convert the 1.29 EBOOT in 10 s and 7 s: 49,798 functions and
+  58 SPU programs, nothing unhandled. Compiling all 553 generated files with the launcher's flags takes 3 min 44 s on the
+  i7-9700K with 8 threads.
+- 22 Dec. `FlushProcessWriteBuffers` (an asymmetric barrier in the SPU sleep path) has no macOS call. On Intel, lowering the
+  protection of a touched page makes the kernel send TLB-shootdown interrupts to every processor running the process, which
+  serialises them (as .NET does on Linux). `KZ_FLUSH=threads` uses `thread_get_register_pointer_values` on every thread instead
+  (as .NET does on Apple silicon). To be measured once SPURS runs.
+- 22 Dec. **(skill)** `os_sync_wait_on_address` takes the size on the wake side too (`os_sync_wake_by_address_any(addr, size,
+  flags)`), where Windows' `WakeByAddress*` takes none. A wake must match the waiters' size, so a stand-in that waits on 4 bytes
+  must wake with 4 and refuse other sizes.
+- 22 Dec. **(skill)** The skill's single-file 4 GiB reservation and signal handler (`tools/macos/memprobe.cpp`) carried over to
+  emulating Windows vectored exception handlers: build the `EXCEPTION_RECORD` from the signal (`__es.__err` bit 1 = write, bit 4 =
+  instruction fetch), call the handlers in order, return on `EXCEPTION_CONTINUE_EXECUTION`. Give each thread a signal stack, or a
+  stack overflow cannot be reported.

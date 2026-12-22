@@ -9,6 +9,20 @@
 #include <stddef.h>
 #include <immintrin.h>
 
+#if defined(__APPLE__)
+// macOS (docs/MACOS.md): clang without Microsoft extensions. The Microsoft keywords these headers and the generated code use are
+// mapped to their clang forms. The game module is a dylib that the exe loads; its calls into the exe are resolved when it is loaded,
+// so nothing is imported or exported by name here: everything keeps default visibility.
+#define __forceinline inline __attribute__((always_inline))
+#define __declspec(x) KZ_DECLSPEC_##x
+#define KZ_DECLSPEC_noinline __attribute__((noinline))
+#define KZ_DECLSPEC_dllimport
+#define KZ_DECLSPEC_dllexport __attribute__((visibility("default")))
+#define __vectorcall
+#define __cdecl
+#define __stdcall
+#endif
+
 // The runtime's functions the game code calls: exported by the exe, imported by the game module
 #if defined(KZ_GAME_DLL)
 #define KZ_RT __declspec(dllimport)
