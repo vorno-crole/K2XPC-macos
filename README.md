@@ -3,8 +3,8 @@
 ## K2XPC for Intel Macs
 
 **A native macOS port of [K2XPC](https://github.com/dodoflump/K2XPC)** (Killzone 2, statically recompiled from your own copy) for
-Intel Macs with an AMD graphics card, with Vulkan running on Metal through MoltenVK. It lives on the branch `macos-intel`. It is not
-for Apple silicon. Windows players: get K2XPC from [the original project](https://github.com/dodoflump/K2XPC/releases/latest).
+Intel Macs, tested with an AMD graphics card, with Vulkan running on Metal through MoltenVK. It lives on the branch `macos-intel`.
+It is not for Apple silicon. Windows players: get K2XPC from [the original project](https://github.com/dodoflump/K2XPC/releases/latest).
 
 **Overall: about 65 % complete**
 
@@ -27,7 +27,27 @@ about MoltenVK on AMD is in [docs/MACOS.md](docs/MACOS.md).
 
 ### What you need on a Mac
 
-- An Intel Mac with an AMD graphics card and a processor with AVX2 (2013 or newer), on macOS 14.4 or newer.
+Only one Mac has run it so far: the recommended column is that Mac. The minimum is an estimate from what the game uses, not tested.
+
+| | Minimum (estimated) | Recommended (tested) |
+|---|---|---|
+| Mac | an Intel Mac that runs macOS 14.4 Sonoma: 2018 or later, or the 2017 iMac Pro | the same |
+| macOS | 14.4 | 15.4 |
+| Processor | 4 cores, Intel 8th generation or later | 8 threads (i7-9700K) |
+| Graphics | AMD Radeon: Polaris (RX 570/580, Radeon Pro 5xxX), Vega or RDNA 1 | AMD RDNA 2 (RX 6600 XT, 8 GB) |
+| Memory | 8 GB | 16 GB or more (tested with 32) |
+| Disk | about 220 MB once built, plus about 300 MB during the first build | the same |
+
+- **The graphics card sets the frame rate.** In a mission the game uses about one processor core and mostly waits for the GPU.
+  Older AMD cards take the same path as the tested one, more slowly.
+- **Memory sets how long the first build takes:** it runs one compiler for each 1.5 GB above 4 GB, so 8 GB means two at a time
+  (perhaps 25 to 30 minutes instead of 11).
+- **Not supported:** Intel integrated graphics (UHD 630, Iris Plus) will probably start the game but are too slow to play; NVIDIA
+  cards have no macOS drivers on Sonoma; Apple silicon Macs can't run this build. Every Mac that runs Sonoma has the AVX2 the game
+  needs; a Hackintosh needs a Haswell (2013) or newer processor.
+
+You also need:
+
 - Apple's Command Line Tools: the app offers to install them (about 1 GB from Apple). It builds the game with them, once.
 - Your own Killzone 2 as described under [What you need](#what-you-need) below: the disc copied to your Mac (the folder with
   PS3_GAME), update 1.29 with its EBOOT decrypted to `USRDIR/EBOOT.elf`, and update 1.28's data. K2XPC never decrypts anything.
