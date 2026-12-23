@@ -1,7 +1,7 @@
 # K2XPC on an Intel Mac
 
-Status (22 December 2026): **assessment done, memory design measured, no code ported yet.** The branch `macos-intel` starts from
-`v1.0.4`. Nothing here changes the Windows build.
+Status (23 December 2026): **the campaign plays at ~55 fps on the beach** (MACOS-STATUS.md has the details). The branch `macos-intel`
+sits on `v1.0.7` (rebased 23 Dec from `v1.0.4`). Windows behaviour is unchanged: macOS code is in `__APPLE__` branches and macOS-only files.
 
 ## Goal and approach
 
@@ -416,6 +416,17 @@ v1.4.2 (Apache-2.0, its LICENSE beside the library) with the patches in `tools/m
   50.6, 42.5, 54.6 (~53); `late` (the old count alone, which can hide a visible thing for a frame) 59.7, 64.0, 53.6, 51.2, 63.2,
   57.6 (~58); the GPU deciding by itself (`KZ_COND=gpu`) 52.7, 49.7. The scene varies (enemies, explosions), and the first run
   after a build is often the slowest: compare several interleaved runs, never one.
+- 23 Dec. **Rebased onto upstream 1.0.7** (from 1.0.4; backup `backup/macos-intel-pre-1.0.7`). 22 commits, **3 conflicts, all where
+  upstream and we edited the same line**: kbm.cpp (aim assist next to the SDL input), port_settings.cpp (MSAA OFF in the row where macOS
+  starts windowed), gpu/state.cpp (the pixel-count readback where `KZ_NO_QUERY` sits). Checked first on a throwaway worktree, then the
+  files changed against the old base and against the new one compared (the same 58 files, the same line counts). What 1.0.5-1.0.7
+  added that macOS needed: **gpu/trophies.cpp** (pop-up and icons through Direct2D, DirectWrite and WIC) now draws through
+  `runtime/src/mac/canvas` (new: `Canvas::image`, `upper`, `png_bgra` through ImageIO; a name too long for one line is cut off, where
+  Windows wraps it); **ps3pad.cpp** (the PS3 controller's WinUSB driver, set up as administrator) joins the Windows-only files, SDL reads
+  the controller here; **the map packs' three helpers** (`pack_check`, `packs_id`, `packs_prepared`) are copied into `mac/stand_ins.cpp`,
+  because game_build.cpp starts processes the Windows way. A new hook in `tools/ppurecomp/hooks.txt` means the game code is converted
+  again (9 s) and compiled (~4 min); the shader translator's version went to 3, so the first start compiles every pipeline again
+  (~1 min here). Beach afterwards: 50.2 (first start), then **54.1, 56.8, 56.0 fps** (before: ~53). The game-free tests pass.
 - 23 Dec. **(skill)** **A Metal GPU capture of one chosen frame, without Xcode running the game:** `KZ_GPU_CAPTURE=SECONDS,FILE.gputrace`
   (or `KZ_GPU_CAPTURE_GO=PATH`: the first flip after that file appears; `tools/macos/bench.py` with `CAPTURE=FILE` touches it while
   turning at the beach). `runtime/src/mac/gpu_capture.mm` captures the whole `MTLDevice` from one flip to the next, after waiting

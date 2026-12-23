@@ -7,6 +7,13 @@
 #include "../runtime.h"
 #include <windows.h>
 #include <SDL3/SDL.h>
+#include <algorithm>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
 #include <atomic>
 #include <thread>
 
@@ -41,6 +48,24 @@ LaunchChoice launcher_run(bool) {
 }
 
 // ---- game_build.cpp: on macOS the game code is built by CMake (cmake/macos.cmake), not by the launcher
+// The map packs (fs.cpp, main.cpp): copied unchanged from game_build.cpp, the rest of which starts processes the Windows way. Keep them the same as there.
+namespace fs = std::filesystem;
+std::string packs_id(const fs::path* files) { std::string s; std::error_code ec; for (int n = 1; n <= 9; n++) if (!files[n].empty()) if (const auto z = fs::file_size(files[n], ec); !ec) s += (s.empty() ? "" : " ") + std::to_string(n) + ":" + std::to_string(z); return s; }
+bool packs_prepared(const fs::path& programs, const std::string& id, bool tried) {
+    if (id.empty()) return true; std::vector<std::string> have; { std::ifstream f(programs.parent_path() / "packs.txt"); for (std::string s; f >> s;) have.push_back(s); }
+    std::istringstream want(id); for (std::string s; want >> s;) if (std::find(have.begin(), have.end(), s) == have.end() && !(tried && std::find(have.begin(), have.end(), s + "!") != have.end())) return false; return true;
+}
+PackState pack_check(const fs::path& file) {
+    std::error_code ec; const uint64_t size = fs::file_size(file, ec); if (ec || size < 32) return PackState::damaged; std::ifstream f(file, std::ios::binary); std::vector<uint8_t> h(32); if (!f.read((char*)h.data(), 32)) return PackState::damaged;
+    if (!memcmp(h.data(), "NPD", 4) || !memcmp(h.data(), "SCE", 4)) return PackState::encrypted; if (memcmp(h.data(), "PSAR", 4)) return PackState::damaged;
+    auto be = [&](size_t at, int n) { uint64_t v = 0; while (n--) v = v << 8 | h[at++]; return v; }; const uint64_t toc = be(12, 4), each = be(16, 4), count = be(20, 4), block = be(24, 4);
+    if (each != 30 || !count || !block || toc > size || toc > (64u << 20) || 32 + count * each > toc) return PackState::damaged;
+    h.resize((size_t)toc); if (!f.read((char*)h.data() + 32, (std::streamsize)toc - 32)) return PackState::damaged;
+    const int w = block <= 0x10000 ? 2 : block <= 0x1000000 ? 3 : 4; const size_t sizes = 32 + (size_t)(count * each), blocks = (h.size() - sizes) / w; // after the entries: the packed size of every block, 0 for a full one
+    for (uint64_t i = 0; i < count; i++) { const size_t e = 32 + (size_t)(i * each); uint64_t b = be(e + 16, 4), left = be(e + 20, 5), at = be(e + 25, 5);
+        for (; left; b++) { if (b >= blocks) return PackState::damaged; const uint64_t n = be(sizes + (size_t)b * w, w), want = std::min(left, block); at += n ? n : block; if (at > size) return PackState::damaged; left -= want; } }
+    return PackState::whole;
+}
 std::filesystem::path game_install_root() {
     if (const wchar_t* e = _wgetenv(L"KZ_SDK_ROOT")) return kz_utf8(e);
     wchar_t b[1024]; GetModuleFileNameW(nullptr, b, 1024); return std::filesystem::path(kz_utf8(b)).parent_path();

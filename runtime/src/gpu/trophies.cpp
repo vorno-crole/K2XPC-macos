@@ -3,9 +3,13 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#if defined(__APPLE__) // Core Text and Core Graphics through runtime/src/mac/canvas instead of Direct2D, DirectWrite and WIC
+#include "../mac/canvas.h"
+#else
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wincodec.h>
+#endif
 #include "trophies.h"
 #include "counter.h"
 #include "memory.h"
@@ -27,10 +31,13 @@
 #include <vector>
 
 namespace rsx {
+#if !defined(__APPLE__)
 template <class T> struct Com { T* p = nullptr; ~Com() { if (p) p->Release(); } T** put() { return &p; } T* operator->() const { return p; } };
+#endif
 struct Picture { std::vector<u8> px; u32 w = 0, h = 0; };
 static u32 lines() { static const bool test = getenv("KZ_SHOT") && getenv("KZ_NO_WINDOW"); const u32 h = present_height.load(); return h || !test ? h : (u32)port_settings().height; } // tests without a window: see note_shot
 static float page_scale() { const float h = (float)lines(), s = picture_shape(); return std::min(h * s / 1280, h / 720); } // the menus stand on a 16:9 page in the middle of the picture
+#if !defined(__APPLE__)
 static bool scaled(IWICImagingFactory* wic, const std::vector<u8>& png, u32 size, IWICBitmapSource** out) { // a PNG as size x size premultiplied BGRA
     if (png.empty() || !size) return false; Com<IWICStream> st; Com<IWICBitmapDecoder> dec; Com<IWICBitmapFrameDecode> fr; Com<IWICFormatConverter> conv; Com<IWICBitmapScaler> sc;
     if (FAILED(wic->CreateStream(st.put())) || FAILED(st->InitializeFromMemory((BYTE*)png.data(), (DWORD)png.size())) || FAILED(wic->CreateDecoderFromStream(st.p, nullptr, WICDecodeMetadataCacheOnLoad, dec.put())) || FAILED(dec->GetFrame(0, fr.put()))) return false;
@@ -39,8 +46,27 @@ static bool scaled(IWICImagingFactory* wic, const std::vector<u8>& png, u32 size
 }
 static IWICImagingFactory* new_wic() { CoInitializeEx(nullptr, COINIT_MULTITHREADED); IWICImagingFactory* w = nullptr; CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&w)); return w; }
 
+#endif
+
 // ---- the pop-up
 static std::mutex toast_lock; static std::condition_variable toast_cv; static Picture toast; static std::atomic<bool> toast_ready{ false };
+#if defined(__APPLE__) // the same layout through runtime/src/mac/canvas; a name too long for one line at the smaller size is cut off (Windows: a second line)
+static bool paint_toast(const TrophyNotice& n, float u, Picture& out) {
+    using kz_mac::Font; const char* const F = "Avenir Next Condensed"; auto up = [](const std::string& s) { return kz_mac::upper(s); };
+    const char* const grade = n.grade == 'P' ? "PLATINUM" : n.grade == 'G' ? "GOLD" : n.grade == 'S' ? "SILVER" : "BRONZE"; const u32 metal = n.grade == 'P' ? 0xB9CBDD : n.grade == 'G' ? 0xD9A93C : n.grade == 'S' ? 0xB8BDC2 : 0xB87443;
+    const std::string head = up(tr("TROPHY EARNED")), kind = up(tr(grade)), name = up(n.name); const Font small{ F, 17 * u, true }, big{ F, 27 * u, false }, less{ F, 23 * u, false };
+    const float hw = kz_mac::text_width(head, small), kw = kz_mac::text_width(kind, small), want = kz_mac::text_width(name, big);
+    const float left = 118 * u, inner = std::clamp(std::max(want + 2 * u, hw + kw + 60 * u), 266 * u, 506 * u); const Font& nf = want > 506 * u ? less : big;
+    const u32 w = (u32)std::ceil(left + inner + 16 * u), h = (u32)std::ceil(112 * u); kz_mac::Canvas cv(w, h);
+    const float W = (float)w, H = (float)h; const u32 WHITE = 0xE8E8E2, GREY = 0x96968F, RED = 0xB21C16;
+    cv.fill(0, 0, W, H, 0x0A0B0C, 0.80f); cv.fill(0, 0, W, 34 * u, 0x000000, 0.35f); cv.fill(0, 0, left - 8 * u, 4 * u, RED, 1); cv.fill(left - 8 * u, 0, W, 1 * u, 0x5A5A55, 0.6f); cv.fill(0, H - 1 * u, W, H, 0x5A5A55, 0.35f);
+    const u32 is = (u32)std::lround(88 * u); const float ix = std::round(12 * u), iy = std::round(14 * u); cv.fill(ix - 1, iy - 1, ix + is + 1, iy + is + 1, 0x000000, 0.8f);
+    if (std::vector<u8> icon; kz_mac::png_bgra(n.png, is, icon)) cv.image(icon.data(), is, is, (int)ix, (int)iy);
+    cv.text(head, small, left, 9 * u, W, GREY, kz_mac::Align::LEFT); const float kx = W - 16 * u - kw; cv.text(kind, small, kx, 9 * u, W, WHITE, kz_mac::Align::LEFT); cv.fill(kx - 17 * u, 13 * u, kx - 7 * u, 23 * u, metal, 1);
+    cv.text(name, nf, left, 34 * u + std::max(0.f, (H - 34 * u - kz_mac::text_height(nf)) / 2), left + inner, WHITE, kz_mac::Align::LEFT);
+    out.w = w; out.h = h; out.px.assign(cv.bits(), cv.bits() + (size_t)w * h * 4); return true;
+}
+#else
 static bool paint_toast(const TrophyNotice& n, float u, Picture& out) {
     static IWICImagingFactory* const wic = new_wic(); static Com<ID2D1Factory> d2d; static Com<IDWriteFactory> dw;
     if (!d2d.p) { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.put()); DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)dw.put()); } if (!wic || !d2d.p || !dw.p) return false;
@@ -66,6 +92,7 @@ static bool paint_toast(const TrophyNotice& n, float u, Picture& out) {
     write(name, left, 34 * u + std::max(0.f, (H - 34 * u - nm.height) / 2), WHITE);
     if (FAILED(rt->EndDraw())) return false; out.w = w; out.h = h; out.px.resize((size_t)w * h * 4); WICRect r{ 0, 0, (INT)w, (INT)h }; return SUCCEEDED(bm->CopyPixels(&r, w * 4, (UINT)out.px.size(), out.px.data()));
 }
+#endif
 static void toast_painter() { // asleep until a trophy is completed
     SetThreadDescription(GetCurrentThread(), L"trophy pop-ups"); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     for (;;) {
@@ -79,12 +106,20 @@ static void toast_painter() { // asleep until a trophy is completed
 static constexpr int ACROSS = 10; static std::mutex sheet_lock; static std::condition_variable sheet_cv; static Picture sheet; static u32 sheet_cell; static std::atomic<u64> sheet_serial{ 0 }; static std::atomic<u32> sheet_want{ 0 }; // the size of an icon
 static std::atomic<u32> wake{ 0 };
 static void sheet_painter() {
+#if defined(__APPLE__)
+    SetThreadDescription(GetCurrentThread(), L"trophy icons"); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#else
     SetThreadDescription(GetCurrentThread(), L"trophy icons"); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); IWICImagingFactory* const wic = new_wic(); if (!wic) return;
+#endif
     u32 have = 0; std::vector<bool> done; for (u32 seen = 0;; wake.wait(seen)) {
         seen = wake.load(); const u32 size = sheet_want; const int n = trophy_count(); std::vector<bool> now(n); for (int i = 0; i < n; i++) now[i] = trophy_complete(i); if (!size || !n || (size == have && now == done)) continue;
         Picture p; p.w = size * ACROSS; p.h = size * ((n + ACROSS - 1) / ACROSS); p.px.assign((size_t)p.w * p.h * 4, 0); std::vector<u8> one((size_t)size * size * 4);
         for (int i = 0; i < n; i++) {
+#if defined(__APPLE__)
+            if (!kz_mac::png_bgra(trophy_icon(i), size, one)) continue;
+#else
             Com<IWICBitmapSource> pic; WICRect r{ 0, 0, (INT)size, (INT)size }; if (!scaled(wic, trophy_icon(i), size, pic.put()) || FAILED(pic->CopyPixels(&r, size * 4, (UINT)one.size(), one.data()))) continue;
+#endif
             if (!now[i]) for (size_t k = 0; k < one.size(); k += 4) { const u8 g = (u8)((one[k] * 29 + one[k + 1] * 150 + one[k + 2] * 77) / 256 * 45 / 100); one[k] = one[k + 1] = one[k + 2] = g; }
             for (u32 y = 0; y < size; y++) memcpy(&p.px[(((size_t)(i / ACROSS) * size + y) * p.w + (size_t)(i % ACROSS) * size) * 4], &one[(size_t)y * size * 4], (size_t)size * 4);
         }

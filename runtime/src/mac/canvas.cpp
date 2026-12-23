@@ -2,6 +2,7 @@
 #include "canvas.h"
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreText/CoreText.h>
+#include <ImageIO/ImageIO.h>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -55,5 +56,22 @@ void Canvas::text(const std::string& s, const Font& f, float x0, float y, float 
     // Core Text draws upwards from the baseline: flip back for the glyphs, with the line's top at y
     CGContextTranslateCTM(c, x, y + asc); CGContextScaleCTM(c, 1, -1); CGContextSetTextPosition(c, 0, 0); CTLineDraw(l, c);
     CGContextRestoreGState(c); CFRelease(l);
+}
+void Canvas::image(const uint8_t* src, uint32_t w, uint32_t h, int x, int y) {
+    for (uint32_t r = 0; r < h; r++) { const int py = y + (int)r; if (py < 0 || py >= (int)h_) continue;
+        for (uint32_t c = 0; c < w; c++) { const int px = x + (int)c; if (px < 0 || px >= (int)w_) continue; const uint8_t* s = src + ((size_t)r * w + c) * 4; uint8_t* d = px_ + ((size_t)py * w_ + px) * 4; const unsigned k = 255 - s[3]; for (int i = 0; i < 4; i++) d[i] = (uint8_t)(s[i] + (d[i] * k + 127) / 255); } }
+}
+std::string upper(const std::string& s) {
+    CFStringRef in = CFStringCreateWithBytes(nullptr, (const UInt8*)s.data(), (CFIndex)s.size(), kCFStringEncodingUTF8, false); if (!in) return s;
+    CFMutableStringRef m = CFStringCreateMutableCopy(nullptr, 0, in); CFRelease(in); CFStringUppercase(m, nullptr);
+    std::string out((size_t)CFStringGetMaximumSizeForEncoding(CFStringGetLength(m), kCFStringEncodingUTF8) + 1, 0); CFIndex used = 0;
+    CFStringGetBytes(m, CFRangeMake(0, CFStringGetLength(m)), kCFStringEncodingUTF8, '?', false, (UInt8*)out.data(), (CFIndex)out.size(), &used); CFRelease(m); out.resize((size_t)used); return out;
+}
+bool png_bgra(const std::vector<uint8_t>& png, uint32_t size, std::vector<uint8_t>& out) {
+    if (png.empty() || !size) return false; CFDataRef data = CFDataCreate(nullptr, png.data(), (CFIndex)png.size()); CGImageSourceRef src = CGImageSourceCreateWithData(data, nullptr); CFRelease(data); if (!src) return false;
+    CGImageRef img = CGImageSourceCreateImageAtIndex(src, 0, nullptr); CFRelease(src); if (!img) return false;
+    out.assign((size_t)size * size * 4, 0); CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef c = CGBitmapContextCreate(out.data(), size, size, 8, (size_t)size * 4, cs, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little); CGColorSpaceRelease(cs); // B, G, R, A; row 0 is the top
+    if (!c) { CGImageRelease(img); return false; } CGContextSetInterpolationQuality(c, kCGInterpolationHigh); CGContextDrawImage(c, CGRectMake(0, 0, size, size), img); CGContextRelease(c); CGImageRelease(img); return true;
 }
 }

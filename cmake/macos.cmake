@@ -37,7 +37,7 @@ target_compile_options(kz_spu PRIVATE ${KZ_GAME_OPTS} -frounding-math -fdenormal
 
 # ---- runtime. Windows-only files are left out; runtime/src/mac has their macOS versions.
 # (kbm, input and font stay: they register PS3 library functions and hold game hooks; their input and glyph sources have macOS branches)
-set(KZ_WINDOWS_ONLY launcher dialogs updater sampler profile ds4 display_sync game_build)
+set(KZ_WINDOWS_ONLY launcher dialogs updater sampler profile ds4 ps3pad display_sync game_build) # ps3pad: the PS3 controller's WinUSB driver (SDL reads it on macOS)
 set(KZ_WINDOWS_ONLY_GPU) # counter, pause_screen and icons draw their text through runtime/src/mac/canvas on macOS
 set(KZ_RT_OPTS -O2 -fexceptions -include ${KZ_MAC}/msvc.h -Wno-format -Wno-unused-result -Wno-deprecated-declarations -Wno-unknown-pragmas)
 file(GLOB GPU_SRC CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/runtime/src/gpu/*.cpp)
@@ -66,7 +66,7 @@ target_include_directories(kz2 PRIVATE ${CMAKE_BINARY_DIR}/gpu)
 target_compile_options(kz2 PRIVATE ${KZ_RT_OPTS})
 target_link_libraries(kz2 PRIVATE kz_gpu kz_ppu kz_spu
   "-framework CoreFoundation" "-framework CoreText" "-framework CoreGraphics" "-framework VideoToolbox" "-framework CoreMedia"
-  "-framework CoreVideo" "-framework AudioToolbox" "-framework CoreAudio" "-framework AppKit" "-framework QuartzCore" "-framework Metal")
+  "-framework CoreVideo" "-framework AudioToolbox" "-framework CoreAudio" "-framework AppKit" "-framework QuartzCore" "-framework Metal" "-framework ImageIO")
 target_link_options(kz2 PRIVATE -Wl,-stack_size,0x1000000) # 16 MiB for the main thread, as -STACK on Windows
 
 # ---- tests that need no game: tests/macos/run.sh builds them on its own as well
