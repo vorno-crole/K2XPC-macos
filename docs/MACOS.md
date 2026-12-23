@@ -160,6 +160,18 @@ The recompilers, the shader translators and the generated code's headers use no 
   This is the quickest way to play; it is not a Mac port.
 - **The Windows build under Wine or CrossOver.** Wine passes Vulkan to MoltenVK, so the same logic op and depth bounds stops can
   happen. Whether Wine handles placeholder memory and the launcher's own compiler is unknown. Not tried.
+- **K2XMac** (github.com/sub0x0ne/K2XMac, looked at 23 Dec): another macOS port of K2XPC, for **Apple Silicon only** (arm64, 16 KiB
+  pages, SIMDe for the x86 vector intrinsics; "not intended for x86 hosts"), on upstream 1.0.3, last pushed 22 Dec. Locked 60 fps on an
+  M5 Pro over Homebrew's MoltenVK. No licence file, like upstream: read for ideas, nothing copied. What it shows us:
+  - **Why it never met our slowest problem:** MoltenVK sets `mtlCopyBufferAlignment` to 1 on Apple GPUs and 4 on AMD, so unaligned
+    `vkCmdCopyBuffer` regions take the one-thread compute kernel only on Intel Macs (our fix of 23 Dec).
+  - Its game-side hooks (visibility waits 4FAA0, post effects 54CE18, the animation skeleton, muzzle flashes, surround sound, the
+    just-in-time camera 6977E0) are all upstream's and in our 1.0.7 already.
+  - Ideas we lack: a **launcher `.app`** that bundles ppurecomp and builds the game code and the shader cache on first run with
+    Apple's Command Line Tools (our phase 6); **rumble through CoreHaptics** (ours goes through SDL); an **L1+R1 + left stick tilt**
+    for the Sixaxis moments on controllers without a gyro; films decoded with its own reordering by picture order count, because the
+    game's films carry broken timestamps (ours relies on VideoToolbox's temporal processing: worth checking that B-frames come out
+    in order).
 
 ## How the runtime is ported
 
