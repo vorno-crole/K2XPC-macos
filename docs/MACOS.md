@@ -393,6 +393,18 @@ v1.4.2 (Apache-2.0, its LICENSE beside the library) with the patches in `tools/m
   With the CPU's waits for conditional rendering gone (`KZ_COND=late`: 0.2 waits a frame instead of 13) a frame still takes ~145 ms of
   GPU time: the GPU really is busy, not idle between round trips. Some runs fall into a mode of flat 260-350 ms frames (about 17-20
   batches of ~15 ms each), whatever the setting: the same as with `MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=1`.
+- 23 Dec. **(skill)** **The cause, found with a Metal GPU capture: unaligned buffer copies. The beach went from 7.5 to 53.6 fps.**
+  Xcode's profile of one beach frame (322.8 ms on replay) put **39.8 % in a single `vkCmdCopyBuffer`** that MoltenVK had turned
+  into its `cmdCopyBufferBytes` compute kernel, **dispatched as one threadgroup of one thread**. MoltenVK 1.4.2 does this whenever a
+  region's source offset, destination offset or size is not a multiple of `mtlCopyBufferAlignment` (4 on this GPU;
+  `MVKCmdCopyBuffer::encode`, Commands/MVKCmdTransfer.mm); otherwise it uses a blit. The per-batch copies of the ring and of the
+  vertex ring (whose pieces start at the guest address's byte phase on purpose) were nearly never whole words, so ~33 MB a frame
+  went through one GPU thread. Everything measured before fits: the cost followed the vertex data and the number of batches,
+  not pixels; the other encoders were "active" while waiting for it; texture uploads waited 41 ms behind it. The copies are now
+  widened to whole words (`words()`, gpu/vk.cpp, macOS). Beach, two runs: **53.6 and 53.5 fps** (median 18 ms, 95th percentile
+  24-25 ms), GPU **14 ms a frame instead of ~123**; the picture unchanged. What is left: the CPU waits ~10 ms a frame for the GPU
+  (11 waits). **Lesson for any MoltenVK port: keep every `vkCmdCopyBuffer` region 4-byte aligned, or check for
+  `cmdCopyBufferBytes` in a capture.** An hour of a GPU capture would have saved two days of measuring around it.
 - 23 Dec. **(skill)** **A Metal GPU capture of one chosen frame, without Xcode running the game:** `KZ_GPU_CAPTURE=SECONDS,FILE.gputrace`
   (or `KZ_GPU_CAPTURE_GO=PATH`: the first flip after that file appears; `tools/macos/bench.py` with `CAPTURE=FILE` touches it while
   turning at the beach). `runtime/src/mac/gpu_capture.mm` captures the whole `MTLDevice` from one flip to the next, after waiting

@@ -447,6 +447,12 @@ static void record_draws(VkCommandBuffer cb, Batch& b) {
     }
     if (in_pass) kz_fatal(nullptr, "gpu: batch ends inside a render pass");
 }
+#if defined(__APPLE__)
+// A copy whose offsets or size are not whole 4-byte words is done by MoltenVK in a compute kernel with a single thread (MVKCmdCopyBuffer: cmdCopyBufferBytes,
+// one threadgroup of one thread): the batch's ring and vertices took ~130 ms a frame on the beach, 40 % of the GPU's time (a Metal GPU capture, docs/MACOS.md).
+// Widened to whole words: the bytes before are the same as those copied already, those after lie in space no batch uses yet (cap: the ring's end).
+static VkBufferCopy words(VkBufferCopy c, u64 cap) { const u64 s = c.srcOffset & ~3ull, e = std::min((c.srcOffset + c.size + 3) & ~3ull, cap); return { s, c.dstOffset - (c.srcOffset - s), e - s }; }
+#endif
 static void record(Batch& b) {
     chores_run(b); chores_wait(b);
     VKC(vkResetCommandPool(vk.dev, b.pool, 0)); VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO }; bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -457,7 +463,7 @@ static void record(Batch& b) {
         if (!t0) t0 = (u64)q.QuadPart; if ((u64)q.QuadPart - t0 >= 1000000000ull) { kz_log("gpu: copied in 1 s: ring %.1f MB, vertices %.1f MB", ring_bytes / 1e6, vertex_bytes / 1e6); ring_bytes = vertex_bytes = 0; t0 = (u64)q.QuadPart; }
     }
     if (b.ring_end != b.ring_begin) {
-        for (u64 at = b.ring_begin; at < b.ring_end;) { const u64 o = at % RING_SIZE, n = std::min(b.ring_end - at, RING_SIZE - o); VkBufferCopy c{ o, o, n }; vkCmdCopyBuffer(cb, rstage.b, ring.b, 1, &c); at += n; }
+        for (u64 at = b.ring_begin; at < b.ring_end;) { const u64 o = at % RING_SIZE, n = std::min(b.ring_end - at, RING_SIZE - o); VkBufferCopy c = words({ o, o, n }, RING_SIZE); vkCmdCopyBuffer(cb, rstage.b, ring.b, 1, &c); at += n; }
         VkMemoryBarrier m{ VK_STRUCTURE_TYPE_MEMORY_BARRIER }; m.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; m.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_UNIFORM_READ_BIT | VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
         vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &m, 0, nullptr, 0, nullptr);
     }
@@ -479,7 +485,11 @@ static void record(Batch& b) {
         VkMemoryBarrier m{ VK_STRUCTURE_TYPE_MEMORY_BARRIER }; m.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; m.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         if (b.pre_waits) vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &m, 0, nullptr, 0, nullptr);
         for (auto& f : b.pre) f(cb);
+#if defined(__APPLE__)
+        for (u64 at = b.vring_begin; at < b.vring_end;) { u64 o = at % VRING_SIZE, n = std::min(b.vring_end - at, VRING_SIZE - o); VkBufferCopy c = words({ o, o, n }, VRING_SIZE); c.dstOffset += vmem_ring_base; vkCmdCopyBuffer(cb, vstage.b, vmem.b, 1, &c); at += n; }
+#else
         for (u64 at = b.vring_begin; at < b.vring_end;) { u64 o = at % VRING_SIZE, n = std::min(b.vring_end - at, VRING_SIZE - o); VkBufferCopy c{ o, vmem_ring_base + o, n }; vkCmdCopyBuffer(cb, vstage.b, vmem.b, 1, &c); at += n; }
+#endif
         m.dstAccessMask = VK_ACCESS_SHADER_READ_BIT; vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, 1, &m, 0, nullptr, 0, nullptr);
     }
     VKC(vkEndCommandBuffer(cb)); cb = b.cb; VKC(vkBeginCommandBuffer(cb, &bi)); record_draws(cb, b);
