@@ -85,6 +85,7 @@ static bool mirror(u32 ea, u32 size) { // false: the range changes too often or 
 }
 
 // ---- render passes
+static void sync_for(const char* why, u32 line); // backend_sync, named for KZ_WAIT_LOG
 struct Targets { Surface* color[4]{}; Surface* depth = nullptr; VkFormat fmt[4]{}; u32 w = 0, h = 0, samples = 1, ss = 1, pw = 0, ph = 0, own = 0; u32 up_x(u32 v) const { return own ? v * own : res_x.up(v * ss); } u32 up_y(u32 v) const { return own ? v * own : res_y.up(v * ss); } bool writes_depth = true, read_only = false; }; // slots follow the fragment outputs; pw x ph: size of the pass in pixels of the images
 // ss = 2: a surface with four samples per pixel is drawn as a surface of twice the size with one sample. Its texels are the same, samples being
 // neighbouring texels, and the engine switches between both views of one buffer for every few particles. Shading runs per sample, with the mip level of a pixel.
@@ -209,7 +210,7 @@ static void clear(u32 mask) {
     if (!unexpected.empty()) kz_fatal(nullptr, "gpu: %s = %08X is not implemented (method %04X)", what_is(unexpected[0] * 4), reg[unexpected[0]], unexpected[0] * 4);
     frame_stats.clears++; if (!render_on || !(mask & 0xF3)) return;
 #if defined(__APPLE__) // a clear under a condition the GPU decides: the count is waited for (rare)
-    if (gpu_pred.word >= 0) { backend_sync(); if (!ld32(guest(gpu_pred.ea) + 8)) return; }
+    if (gpu_pred.word >= 0) { sync_for(__builtin_FUNCTION(), __LINE__); if (!ld32(guest(gpu_pred.ea) + 8)) return; }
 #endif
     u32 cm = mask >> 4 & 15, slots = cm ? (1u << target_count()) - 1 : 0; bool z = mask & 1, st = mask & 2; u32 zf = R(RT_FORMAT) >> 5 & 7; if (zf == 1) st = false;
     Targets t = targets(slots, z || st); t.writes_depth = z; VkRect2D area; region(t, false, area); if (!area.extent.width) return;
@@ -582,7 +583,7 @@ static void draw_now() {
     if (gpu_pred.word >= 0) {
         if (gpu_pred.batch != cur->id || gpu_pred.used == kz_mac::kPredicateRecords) { // the block is not in this batch, or full: wait for the count instead
             static u32 n; if (++n <= 3 || n % 1000 == 0) kz_log("gpu: a condition outlasted its block of records; its pixel count is waited for (time %u)", n);
-            backend_sync(); const bool on = ld32(guest(gpu_pred.ea) + 8) != 0; gpu_pred.word = -1; if (!on) { render_on = false; return; }
+            sync_for(__builtin_FUNCTION(), __LINE__); const bool on = ld32(guest(gpu_pred.ea) + 8) != 0; gpu_pred.word = -1; if (!on) { render_on = false; return; }
         } else { const u32 slot = gpu_pred.used++; const u32 rec[5] = { dc.count, 0, dc.index ? dc.index_off / dc.index : dc.first, 0, 0 }; memcpy(gpu_pred.p + slot * 20, rec, 20); dc.indirect = gpu_pred.first + slot * 20; }
     }
 #endif
@@ -621,7 +622,8 @@ static bool release(u32 ea, u32 v) { // true: the label is stored later, when th
     releases.push_back({ ea, v, nullptr }); static const u32 least = [] { const char* e = getenv("KZ_BATCH"); return e ? atoi(e) : 256; }(); if (cur->draws.size() > least) batch_submit(); // else when the queue idles or the batch fills up
     return true;
 }
-void backend_sync() { if (aside_on) aside_settle("sync", 0); if (!deliver()) { batch_wait(cur->id); if (!deliver()) kz_fatal(nullptr, "gpu: a pixel count never completed"); } }
+static void sync_for(const char* why, u32 line) { if (aside_on) aside_settle("sync", 0); if (!deliver()) { batch_wait(cur->id, why, line); if (!deliver()) kz_fatal(nullptr, "gpu: a pixel count never completed"); } }
+void backend_sync() { sync_for("backend_sync (engine)", 0); }
 void backend_wait() { if (aside_on) aside_settle("wait", 0); batch_wait(cur->id); deliver(); }
 static void conditional(u32 v) {
     u32 mode = v >> 24; if (predicate >= 0) { pass_end(); predicate = -1; }
@@ -652,7 +654,20 @@ static void conditional(u32 v) {
 #if defined(__APPLE__) // KZ_COND=late: last frame's count, still in the report the game reuses, instead of waiting for this one (an experiment: docs/MACOS.md)
     if (static const bool late = [] { const char* e = getenv("KZ_COND"); return e && !strcmp(e, "late"); }(); late) { render_on = ld32(guest(ea) + 8) != 0; return; }
 #endif
-    backend_sync(); render_on = ld32(guest(ea) + 8) != 0; static u32 n; if (++n <= 3 || n % 10000 == 0) kz_log("gpu: conditional rendering waits for a pixel count, spread over %zu queries (time %u)", it != reported.end() ? it->second->queries.size() : 0, n);
+#if defined(__APPLE__) // the default on macOS (KZ_COND=wait: the exact count every time): a late count that says visible is drawn at once; only "hidden" waits for this
+    // frame's count, so nothing visible is left out. Waiting every time cost ~2.5 s in 5 at the beach; this mode measured ~54 fps against ~45 (docs/MACOS.md).
+    if (static const bool sure = [] { const char* e = getenv("KZ_COND"); return !e || !strcmp(e, "sure"); }(); sure) {
+        if (ld32(guest(ea) + 8) != 0) { render_on = true; return; } sync_for(__builtin_FUNCTION(), __LINE__); render_on = ld32(guest(ea) + 8) != 0; return;
+    }
+#endif
+#if defined(__APPLE__) // KZ_COND=check (tests): how often the late count disagrees with the exact one, every 5 s
+    if (static const bool check = [] { const char* e = getenv("KZ_COND"); return e && !strcmp(e, "check"); }(); check) {
+        const bool early = ld32(guest(ea) + 8) != 0; sync_for(__builtin_FUNCTION(), __LINE__); const bool exact = ld32(guest(ea) + 8) != 0; static u64 all, hid, extra, t0; all++; hid += !early && exact; extra += early && !exact;
+        if (const u64 now = gcm_time_ns(); now - t0 > 5000000000ull) { if (t0) kz_log("cond check: %llu tests; late would hide %llu that are visible, draw %llu that are not", all, hid, extra); t0 = now; all = hid = extra = 0; }
+        render_on = exact; return;
+    }
+#endif
+    sync_for(__builtin_FUNCTION(), __LINE__); render_on = ld32(guest(ea) + 8) != 0; static u32 n; if (++n <= 3 || n % 10000 == 0) kz_log("gpu: conditional rendering waits for a pixel count, spread over %zu queries (time %u)", it != reported.end() ? it->second->queries.size() : 0, n);
 }
 
 // ---- methods

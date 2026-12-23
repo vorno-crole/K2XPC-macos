@@ -114,7 +114,7 @@ extern Batch* cur;                                                     // the ba
 extern u64 stat_gpu_ns;                                                // time the GPU spent in finished batches
 void batch_submit();                                                   // hands cur to the recorder and opens a new one
 extern void (*batch_closing)();                                        // called before a batch is handed over, to finish its commands
-void batch_wait(u64 id);                                               // returns once batch id is finished and its done list has run
+void batch_wait(u64 id, const char* why = __builtin_FUNCTION(), u32 line = __builtin_LINE()); // returns once batch id is finished and its done list has run; why, line: for KZ_WAIT_LOG
 void batch_poll();                                                     // runs done lists of finished batches without waiting
 bool batch_busy();                                                     // anything submitted and not finished?
 u64 batch_finished();                                                  // id of the last finished batch

@@ -181,7 +181,15 @@ static void retire(Batch& b) {
     if (u64 t[2]; vkGetQueryPoolResults(vk.dev, b.times, 0, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) { u64 ns = (u64)((t[1] - t[0]) * (double)vk.props.limits.timestampPeriod); stat_gpu_ns += ns; timeline("gpu batch", (u32)(ns / 1000), (u32)b.id); }
     finished = b.id; ring_tail = b.ring_end; vring_tail = b.vring_end; auto d = std::move(b.done); b.done.clear(); for (auto& f : d) f();
 }
-void batch_wait(u64 id) {
+// KZ_WAIT_LOG=1: every 5 s, the time the front end waited for the GPU, by the code that waited (function and line)
+static void wait_note(const char* why, u32 line, u64 us, bool waited) {
+    static const bool on = getenv("KZ_WAIT_LOG") != nullptr; if (!on) return; struct W { u64 calls, waits, us; }; static std::map<std::pair<const char*, u32>, W> m; static u64 t0;
+    W& w = m[{ why, line }]; w.calls++; w.waits += waited; w.us += us; LARGE_INTEGER q; QueryPerformanceCounter(&q); const u64 now = (u64)q.QuadPart; if (!t0) t0 = now;
+    if (now - t0 < 5000000000ull) return; t0 = now; std::vector<std::pair<std::pair<const char*, u32>, W>> v(m.begin(), m.end()); std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second.us > b.second.us; });
+    for (auto& [k, x] : v) if (x.calls) kz_log("waits: %-24s line %4u: %6llu calls, %6llu waited, %8.1f ms in 5 s", k.first, k.second, x.calls, x.waits, x.us / 1000.0); m.clear();
+}
+void batch_wait(u64 id, const char* why, u32 line) {
+    u64 us = 0; bool waited = false; struct Note { const char* why; u32 line; u64& us; bool& waited; ~Note() { wait_note(why, line, us, waited); } } note{ why, line, us, waited };
     if (id >= cur->id) { if (id > cur->id) kz_fatal(nullptr, "waiting for a batch that does not exist"); batch_submit(); }
     while (finished < id) {
         Batch& b = batches[(finished + 1) % BATCHES];
@@ -189,7 +197,7 @@ void batch_wait(u64 id) {
         if (vkGetFenceStatus(vk.dev, b.fence) != VK_SUCCESS) {
             LARGE_INTEGER f, s, e; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&s); VkResult r = vkWaitForFences(vk.dev, 1, &b.fence, VK_TRUE, 10000000000ull);
             if (r != VK_SUCCESS) kz_fatal(nullptr, "vulkan: the GPU did not finish batch %llu (%d)", b.id, r);
-            QueryPerformanceCounter(&e); stat_waits++; stat_wait_us += (e.QuadPart - s.QuadPart) * 1000000 / f.QuadPart;
+            QueryPerformanceCounter(&e); stat_waits++; stat_wait_us += (e.QuadPart - s.QuadPart) * 1000000 / f.QuadPart; us += (e.QuadPart - s.QuadPart) * 1000000 / f.QuadPart; waited = true;
         }
         retire(b);
     }

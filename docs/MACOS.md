@@ -405,6 +405,17 @@ v1.4.2 (Apache-2.0, its LICENSE beside the library) with the patches in `tools/m
   24-25 ms), GPU **14 ms a frame instead of ~123**; the picture unchanged. What is left: the CPU waits ~10 ms a frame for the GPU
   (11 waits). **Lesson for any MoltenVK port: keep every `vkCmdCopyBuffer` region 4-byte aligned, or check for
   `cmdCopyBufferBytes` in a capture.** An hour of a GPU capture would have saved two days of measuring around it.
+- 23 Dec. **The CPU's waits: conditional rendering, now mostly gone.** `KZ_WAIT_LOG=1` (gpu/vk.cpp) sums the front end's waits for the
+  GPU by the function and line that waited, every 5 s. At the beach nearly all of it is `conditional` (state.cpp): 500-900 waits in
+  5 s, **2.0-2.6 s of every 5**; nothing else matters (one surface copy, the two-frames-ahead limit). The engine draws some things
+  only if a pixel count says they are visible, and the exact count needs the GPU to finish the batch. `KZ_COND=check` compares the
+  count already in the report (last frame's, the engine reuses the slot) with the exact one: out of ~600 tests in 5 s it would hide
+  0-3 visible things for a frame and draw 4-32 hidden ones. So the new macOS default (`KZ_COND=sure`) draws at once when the old count
+  says visible, and waits for the exact count only when it says hidden: nothing visible is ever left out. Beach, runs interleaved
+  in one session: waiting every time (`KZ_COND=wait`, the old way) 49.2, 48.0, 33.5, 49.8, 44.4 fps (~45); `sure` 55.1, 45.5, 61.0, 58.9,
+  50.6, 42.5, 54.6 (~53); `late` (the old count alone, which can hide a visible thing for a frame) 59.7, 64.0, 53.6, 51.2, 63.2,
+  57.6 (~58); the GPU deciding by itself (`KZ_COND=gpu`) 52.7, 49.7. The scene varies (enemies, explosions), and the first run
+  after a build is often the slowest: compare several interleaved runs, never one.
 - 23 Dec. **(skill)** **A Metal GPU capture of one chosen frame, without Xcode running the game:** `KZ_GPU_CAPTURE=SECONDS,FILE.gputrace`
   (or `KZ_GPU_CAPTURE_GO=PATH`: the first flip after that file appears; `tools/macos/bench.py` with `CAPTURE=FILE` touches it while
   turning at the beach). `runtime/src/mac/gpu_capture.mm` captures the whole `MTLDevice` from one flip to the next, after waiting
