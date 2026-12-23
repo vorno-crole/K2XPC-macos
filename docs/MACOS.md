@@ -1,6 +1,7 @@
 # K2XPC on an Intel Mac
 
-Status (23 December 2026): **the campaign plays at ~55 fps on the beach** (MACOS-STATUS.md has the details). The branch `macos-intel`
+Status (23 December 2026): **the campaign plays at ~55 fps on the beach**, and **K2XPC.app** builds the game from the player's own copy
+on first use ("The app", below). MACOS-STATUS.md has the details. The branch `macos-intel`
 sits on `v1.0.7` (rebased 23 Dec from `v1.0.4`). Windows behaviour is unchanged: macOS code is in `__APPLE__` branches and macOS-only files.
 
 ## Goal and approach
@@ -106,9 +107,9 @@ The renderer asks for Vulkan 1.1 and enables only what it finds (`vk_init`, `gpu
 | Waiting | `spu.cpp`, `imports.cpp`, `spurs.cpp`, `gpu/watch.cpp` | `WaitOnAddress`, SRW locks, condition variables, events | `os_sync_wait_on_address` (measured), std or pthread |
 | Time | 9 files | `QueryPerformanceCounter`, waitable timers, `timeBeginPeriod` | `mach_absolute_time`, `mach_wait_until` |
 | The engine's cooperative threads | `fiber.cpp`, `spurs.cpp` | fibers with float state, reused through `longjmp` | a small x86-64 context switch that also saves MXCSR and the x87 control word |
-| Game module | `game_link.cpp`, `runtime/game`, `CMakeLists.txt` | DLL, delay-loaded; the exe exports functions to it (`exe_exports.txt`, `.def`) | dylib opened with `dlopen`; linked with `-bundle_loader` or `-undefined dynamic_lookup` against the exe |
+| Game module | `game_link.cpp`, `runtime/game`, `CMakeLists.txt` | DLL, delay-loaded; the exe exports functions to it (`exe_exports.txt`, `.def`) | none: kz2 is linked whole on the player's Mac, the runtime from static libraries ("The app") |
 | Compiler dialect | `runtime/include/kz/*.h`, `fltused.cpp` | `__declspec`, `__forceinline`, `__vectorcall`, Microsoft `_setjmp`, `__chkstk` | macros for clang on macOS; `__chkstk` not needed |
-| Build | `CMakeLists.txt`, `game_build.cpp` | clang-cl flags, the launcher runs clang-cl on the player's PC | clang flags; the launcher runs clang |
+| Build | `CMakeLists.txt`, `game_build.cpp` | clang-cl flags, the launcher runs clang-cl on the player's PC | clang flags; the app runs Apple's clang (`tools/macos/app/k2xpc_mac.py`) |
 | Window and Vulkan surface | `gpu/vk.cpp` | Win32 window on its own thread | SDL3 window on the main thread (AppKit requires it); the game on another thread |
 | Mouse and keyboard | `kbm.cpp` | raw input, `ClipCursor` | SDL3 relative mouse |
 | Controllers | `input.cpp`, `ds4.cpp` | XInput; DualShock 4 and DualSense through HID | SDL3 gamepads, with sensors and rumble |
@@ -117,7 +118,7 @@ The renderer asks for Vulkan 1.1 and enables only what it finds (`vk_init`, `gpu
 | System font fallback | `font.cpp` | DirectWrite | Core Text |
 | Vertical blank | `display_sync.cpp` | `D3DKMTWaitForVerticalBlankEvent` | CVDisplayLink, or the timer it already falls back to |
 | Hashes | `game_build.cpp` and 3 others | BCrypt SHA-256 | CommonCrypto |
-| Launcher, dialogs, updater | `launcher.cpp`, `dialogs.cpp`, `updater.cpp` | Direct2D, DirectWrite, WIC, WinHTTP | later; until then the game starts from the command line, and the updater is off |
+| Launcher, dialogs, updater | `launcher.cpp`, `dialogs.cpp`, `updater.cpp` | Direct2D, DirectWrite, WIC, WinHTTP | K2XPC.app's own window (`tools/macos/app/launcher.m`); the updater is off |
 | Profilers, stack dumps | `sampler.cpp`, `profile.cpp`, `rsx_main.cpp` | `SuspendThread`, `GetThreadContext`, `RtlVirtualUnwind` | `thread_suspend`, `thread_get_state`; not needed to play |
 | Paths and text | 38 files | `wchar_t`, UTF-16 | UTF-8; `wchar_t` is 4 bytes on macOS |
 
@@ -137,22 +138,19 @@ The recompilers, the shader translators and the generated code's headers use no 
 
 | Phase | Done when | State |
 |---|---|---|
-| 0. Assessment | requirements checked against this card; memory and fault costs measured | done, apart from `vkcaps` on the card |
-| 1. Toolchain | `ppurecomp` builds with clang on macOS and translates the 1.29 EBOOT | waiting for the game files |
-| 2. Runtime builds | it links, and the SPURS, services and renderer tests pass | |
-| 3. Boot | window, Vulkan device, title screen | |
-| 4. Correct | the opening cutscene matches the PS3 reference as on Windows | |
-| 5. Play | a whole mission at 60 fps; saves written and read back | |
-| 6. Package | an `.app` that starts from Finder | |
+| 0. Assessment | requirements checked against this card; memory and fault costs measured | done |
+| 1. Toolchain | `ppurecomp` builds with clang on macOS and translates the 1.29 EBOOT | done |
+| 2. Runtime builds | it links, and the SPURS, services and renderer tests pass | links; the macOS layer's tests pass |
+| 3. Boot | window, Vulkan device, title screen | done |
+| 4. Correct | the opening cutscene matches the PS3 reference as on Windows | not compared yet |
+| 5. Play | a whole mission at 60 fps; saves written and read back | the campaign plays, ~55 fps at the beach |
+| 6. Package | an `.app` that starts from Finder | done: K2XPC.app ("The app") |
 
 ## Next steps
 
-1. `vkcaps` on the card with MoltenVK 1.4.2, to confirm the graphics table.
-2. Build `ppurecomp` with clang on macOS (it has no Windows calls).
-3. The macOS pieces that need no game: memory and faults as measured, threads, waiting, time, the context switch, and a stress test
-   for them.
-4. CMake for clang on macOS, and the game module as a dylib.
-5. With the game files: translate the EBOOT and build. Then the SPURS and services tests, then the first boot from the command line.
+1. Graphics correctness against a PS3 reference (depth bounds are left out on macOS; 16-bit texture formats).
+2. The remaining 100-300 ms frames at the beach.
+3. Mouse feel (macOS gives accelerated pointer motion, not raw counts) and the motion sensor axes of PS4/PS5 controllers.
 
 ## Other routes considered
 
@@ -184,9 +182,9 @@ The recompilers, the shader translators and the generated code's headers use no 
 - **macOS files of their own** for what is all platform: window and input (SDL3), sound output (Core Audio), movies (VideoToolbox),
   system font (Core Text), launcher, dialogs, updater, profilers.
 - **Game code linked into the program** for now: `kz_game_attach(nullptr)` already supports that (the Windows test programs use it).
-  A separate game module is a packaging step (phase 6): on macOS it would be a bundle linked with `-bundle_loader`, and the exe's
-  calls into it (`kz_game_link`, the `orig_*` hooks in `k2xpc_game.def`) would need `dlsym` stubs, since dyld binds every import
-  at launch.
+  A separate game module was the plan for packaging: on macOS a bundle linked with `-bundle_loader`, with `dlsym` stubs for the exe's
+  calls into it (`kz_game_link`, the `orig_*` hooks in `k2xpc_game.def`), since dyld binds every import at launch. The app links
+  the whole of kz2 on the player's Mac instead ("The app"), which needs no change to shared code.
 
 ## What we learned
 
@@ -323,6 +321,38 @@ F11, Alt+Enter or Cmd+Ctrl+F switch between a window and fullscreen; F9 records 
   frames to the refresh, so FIFO looked perfect in test runs with `KZ_FOCUS=0` and stuttered for the player. Time presentation with
   the window raised. And a fresh profile never reaches the intro film (it stops at the language menu): test with a copy of a real
   profile.
+
+## The app
+
+`tools/macos/make_app.sh` makes **K2XPC.app** and a zip of it for a release (6.6 MB). Like the Windows package (docs/K2XPC.md) it
+contains nothing of the game: the player's Mac builds the game from their own copy on first use.
+
+- **What the app carries** (`Contents/Resources`): the runtime as two static libraries (`libkz_rt.a`, `libkz_gpu.a`, built in
+  `build/mac/pkg` with an empty folder of generated code, so no game code can get in), the headers the game code needs, `ppurecomp`,
+  the SPU converter and the shader tools (Python), SDL3, the Vulkan loader and our patched MoltenVK, `required.txt` (the EBOOT's
+  segment hash and `kShaderTranslator`, read from `game_build.h`), and the window the player sees (`tools/macos/app/launcher.m`).
+- **The build on the player's Mac** (`tools/macos/app/k2xpc_mac.py`, Python 3.9 from Apple's Command Line Tools, standard library
+  only): it finds the disc, update 1.29 and 1.28's data in the chosen folder as `launcher.cpp` does, links 1.28's data and 1.29
+  together under `update/<TITLE_ID>` when they are in separate folders, converts the code, compiles it with Apple's clang (the flags
+  of `cmake/macos.cmake`), **links kz2 itself** against the runtime libraries, puts it in `K2XPC Game.app` with the dylibs, then
+  collects the shaders (`prepare.py`) and prepares the pipelines (`kz2 --prepare-shaders`, which on macOS starts no window).
+  Everything goes to `~/Library/Application Support/K2XPC`; `game.stamp` says what the game was built from, so a new app or another
+  EBOOT builds it again.
+- **Why kz2 is linked on the player's Mac** rather than loading a game module as on Windows: the runtime calls game functions
+  directly (`k2xpc_game.def`), which on Windows the delay-loaded import resolves. Linking the whole program needs no change to shared
+  code. The Command Line Tools are needed anyway, for the compiler and the SDK.
+- **Apple's clang compiles the game code** (Apple clang 17 here): the generated code uses only compiler built-ins, as for clang-cl.
+  The runtime libraries are built with Homebrew's LLVM and link with Apple's linker.
+- 23 Dec. **(skill)** **Apple's clang splits cold code by default** (`HotColdSplittingPass`, which upstream LLVM leaves off), and it
+  moved a `[[clang::musttail]]` call into an outlined `f_10800.cold.1`, where it cannot be a tail call: "fatal error: error in
+  backend: failed to perform tail call elimination on a call site marked musttail", in 4 of the 254 SPU files. `-mllvm
+  -hot-cold-split=false` does not stop it; `-Xclang -fno-split-cold-code` does (Apple's own switch). The pass was found with
+  `-mllvm -opt-bisect-limit=N`, bisecting N: the first failing pass named the `.cold.1` function. Code built with Apple's clang
+  that relies on `musttail` should always pass that switch.
+- **PLAY** opens `K2XPC Game.app` with the game's arguments and its `KZ_` variables (disc, shaders, cache, map packs, `KZ_LOG`), so
+  the game has the app's name and icon in the Dock, and its log goes to `userdata/last_run.log` (the run before is `.1`).
+- The app is signed ad hoc, not by a registered developer: macOS blocks it the first time (System Settings > Privacy & Security >
+  Open Anyway). What it builds on the player's Mac is not quarantined.
 
 ## MoltenVK
 

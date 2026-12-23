@@ -1,17 +1,65 @@
 <p align="center"><img src="assets/title.svg" alt="K2XPC: Killzone 2 on PC" width="760"></p>
 
-> **This repository: K2XPC on an Intel Mac (work in progress).** A private copy of [dodoflump/K2XPC](https://github.com/dodoflump/K2XPC)
-> with a native macOS port on the branch `macos-intel`, for Intel Macs with an AMD graphics card through MoltenVK. It does not run
-> on a Mac yet. Windows players: everything below is the original project's page and still applies.
->
-> | | |
-> |---|---|
-> | Status | assessment done, memory design measured; porting started (see [docs/MACOS.md](docs/MACOS.md), "Phases") |
-> | Target | i7-9700K, Radeon RX 6600 XT, macOS 15.4, MoltenVK 1.4.2 |
-> | Read first | [docs/MACOS.md](docs/MACOS.md): requirements, measurements, risks, the Windows-only parts and their macOS replacements. [HANDOVER-macos.md](HANDOVER-macos.md): how to pick the work up on this machine |
-> | Remotes | `origin`: this repository. `upstream`: dodoflump/K2XPC, fetched for new releases only, never pushed to |
->
-> The game itself is never part of this repository either: you need your own copy, as described below.
+## K2XPC for Intel Macs
+
+**A native macOS port of [K2XPC](https://github.com/dodoflump/K2XPC)** (Killzone 2, statically recompiled from your own copy) for
+Intel Macs with an AMD graphics card, with Vulkan running on Metal through MoltenVK. It lives on the branch `macos-intel`. It is not
+for Apple silicon. Windows players: get K2XPC from [the original project](https://github.com/dodoflump/K2XPC/releases/latest).
+
+**Overall: about 65 % complete**
+
+`████████████████████░░░░░░░░░░` 65 %
+
+| # | Phase | Weight | Done | Done when |
+|---|---|---|---|---|
+| 0 | Assessment | 5 % | ✅ 100 % | requirements checked, memory design measured |
+| 1 | Toolchain and game code | 10 % | ✅ 100 % | converters run on the Mac; all game code compiles |
+| 2 | Runtime builds | 30 % | 🟡 85 % | the runtime links on macOS; the SPURS, services and renderer tests pass |
+| 3 | Boot | 10 % | ✅ 100 % | window, Vulkan device, title screen |
+| 4 | Correct graphics | 20 % | 🟡 10 % | the opening cutscene matches the PS3 reference |
+| 5 | Play | 20 % | 🟡 40 % | movies, sound, controls; a whole mission at 60 fps; saves work |
+| 6 | Package | 5 % | ✅ 100 % | an `.app` that starts from Finder |
+
+The campaign plays. On an i7-9700K with a Radeon RX 6600 XT, the heaviest stretch of the first mission (the beach) runs at about
+55 fps. Graphics haven't been compared with a real PS3 yet, so expect small differences: the depth bounds test is left out, for one.
+Details and the dated log of what was done are in [MACOS-STATUS.md](MACOS-STATUS.md); how it was done, measured and what we learned
+about MoltenVK on AMD is in [docs/MACOS.md](docs/MACOS.md).
+
+### What you need on a Mac
+
+- An Intel Mac with an AMD graphics card and a processor with AVX2 (2013 or newer), on macOS 14.4 or newer.
+- Apple's Command Line Tools: the app offers to install them (about 1 GB from Apple). It builds the game with them, once.
+- Your own Killzone 2 as described under [What you need](#what-you-need) below: the disc copied to your Mac (the folder with
+  PS3_GAME), update 1.29 with its EBOOT decrypted to `USRDIR/EBOOT.elf`, and update 1.28's data. K2XPC never decrypts anything.
+
+### Setup on a Mac
+
+1. Download `K2XPC-<version>-mac-intel.zip` from [Releases](../../releases/latest), unzip it and move **K2XPC.app** to Applications.
+2. Open it. macOS blocks apps from unidentified developers the first time: open **System Settings > Privacy & Security** and
+   press **Open Anyway**.
+3. **Choose…** the folder that holds your game: the disc, update 1.29 and update 1.28's data, in folders of any name. The window
+   shows what it found and what is missing.
+4. **Build Game** converts and compiles the game on your Mac, then prepares the shaders. It takes a few minutes, and you only do it once.
+5. **Play**. F11, Alt+Enter or Cmd+Ctrl+F switch between a window and fullscreen; F9 saves a bug report.
+
+Everything K2XPC writes goes to `~/Library/Application Support/K2XPC`: the game built for your Mac, the shader cache, your saves and
+settings (`userdata`), and the last run's log (`userdata/last_run.log`). **Open Saves Folder** in the app opens it.
+
+### Building the Mac version from source
+
+See [docs/MACOS.md](docs/MACOS.md) ("Toolchain", "How to run" and "The app"). `tools/macos/make_app.sh` makes the app;
+`tools/macos/play.sh` runs a development build.
+
+### Known limits on the Mac
+
+- Mouse movement is macOS's accelerated pointer motion, not raw counts.
+- No updater, no text entry dialogs, and no PS3 controller driver: SDL reads controllers directly.
+- The motion sensor axes of PS4 and PS5 controllers haven't been checked.
+
+---
+
+*Everything below is the original project's page. It describes the Windows version, and its links to Releases mean the original
+project's.*
 
 **K2XPC runs Killzone 2 natively on Windows, built from your own copy of the game.** It is not an emulator: the game's original
 PS3 code (the main processor and all of its SPU programs) is translated into native x86-64 code on your PC, and its graphics run

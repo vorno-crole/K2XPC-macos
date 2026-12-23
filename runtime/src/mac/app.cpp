@@ -8,6 +8,7 @@
 #include <mach-o/dyld.h>
 #include <climits>
 #include <pthread.h>
+#include <unistd.h>
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -87,6 +88,11 @@ static std::atomic<bool> game_done{ false }; static int game_code;
 struct Args { int argc; char** argv; };
 void kz_mac_latency_critical(); // activity.mm
 int main(int argc, char** argv) {
+    // Started from the package's app (tools/macos/app) there is no terminal: KZ_LOG names the log file; the run before keeps its log as .1
+    if (const char* log = getenv("KZ_LOG"); log && *log) {
+        rename(log, (std::string(log) + ".1").c_str());
+        if (freopen(log, "w", stderr)) { setvbuf(stderr, nullptr, _IONBF, 0); dup2(fileno(stderr), fileno(stdout)); }
+    }
     kz_mac_latency_critical(); // no App Nap, no timer coalescing (docs/MACOS.md)
     // MoltenVK encodes Metal on its own queue thread (docs/MACOS.md): set before the driver loads, unless the player chose otherwise
     setenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", "0", 0);
@@ -100,6 +106,7 @@ int main(int argc, char** argv) {
         }
     }
     SDL_SetMainReady();
+    if (argc >= 2 && !strcmp(argv[1], "--prepare-shaders")) return kz_main(argc, argv); // the package's build (tools/macos/app): no window, no Dock icon
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMEPAD)) { fprintf(stderr, "FATAL: SDL cannot start: %s\n", SDL_GetError()); return 1; }
     static Args a{ argc, argv };
     pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 16u << 20); pthread_t t;
