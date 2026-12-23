@@ -338,6 +338,9 @@ contains nothing of the game: the player's Mac builds the game from their own co
   collects the shaders (`prepare.py`) and prepares the pipelines (`kz2 --prepare-shaders`, which on macOS starts no window).
   Everything goes to `~/Library/Application Support/K2XPC`; `game.stamp` says what the game was built from, so a new app or another
   EBOOT builds it again.
+- 23 Dec. First full build from the app, from the European copy: **11 min 11 s** on the i7-9700K (8 threads): converting ~20 s,
+  compiling 554 files ~4 min, linking a few seconds, collecting the shaders ~2 min, preparing 4,694 pipelines for the card ~4 min.
+  It leaves 131 MB of pipeline cache and 4.4 MB of shaders; the 300 MB of sources and objects are deleted.
 - **Why kz2 is linked on the player's Mac** rather than loading a game module as on Windows: the runtime calls game functions
   directly (`k2xpc_game.def`), which on Windows the delay-loaded import resolves. Linking the whole program needs no change to shared
   code. The Command Line Tools are needed anyway, for the compiler and the SDK.

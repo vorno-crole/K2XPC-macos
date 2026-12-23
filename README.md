@@ -39,7 +39,7 @@ about MoltenVK on AMD is in [docs/MACOS.md](docs/MACOS.md).
    press **Open Anyway**.
 3. **Choose…** the folder that holds your game: the disc, update 1.29 and update 1.28's data, in folders of any name. The window
    shows what it found and what is missing.
-4. **Build Game** converts and compiles the game on your Mac, then prepares the shaders. It takes a few minutes, and you only do it once.
+4. **Build Game** converts and compiles the game on your Mac, then prepares the shaders. You do it once: about 11 minutes on an 8-thread i7-9700K.
 5. **Play**. F11, Alt+Enter or Cmd+Ctrl+F switch between a window and fullscreen; F9 saves a bug report.
 
 Everything K2XPC writes goes to `~/Library/Application Support/K2XPC`: the game built for your Mac, the shader cache, your saves and
