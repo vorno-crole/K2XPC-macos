@@ -50,6 +50,11 @@ settings (`userdata`), and the last run's log (`userdata/last_run.log`). **Open 
 See [docs/MACOS.md](docs/MACOS.md) ("Toolchain", "How to run" and "The app"). `tools/macos/make_app.sh` makes the app;
 `tools/macos/play.sh` runs a development build.
 
+### Licence
+
+The macOS port (the files listed in [LICENSE](LICENSE)) is MIT-licensed. K2XPC itself belongs to its original authors and is not
+licensed by this repository.
+
 ### Known limits on the Mac
 
 - Mouse movement is macOS's accelerated pointer motion, not raw counts.

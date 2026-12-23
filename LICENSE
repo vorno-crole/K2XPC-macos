@@ -1,0 +1,32 @@
+K2XPC for Intel Macs: licence
+
+This repository holds two kinds of code:
+
+1. K2XPC itself, by its original authors (https://github.com/dodoflump/K2XPC): everything not listed under 2. It is not licensed
+   by this repository; its authors' terms apply.
+
+2. The macOS port, under the MIT licence below:
+   - cmake/macos.cmake
+   - runtime/src/mac/ (all of it)
+   - tests/macos/ (all of it)
+   - tools/macos/ (all of it; tools/macos/moltenvk holds patches to MoltenVK, which is Apache-2.0)
+   - docs/MACOS.md, MACOS-STATUS.md
+   - the macOS changes to files under 1, marked by __APPLE__ or described as macOS changes in docs/MACOS.md
+
+K2XPC contains nothing of the game: no code, no data. You need your own copy.
+
+MIT License
+
+Copyright (c) 2026 Vaughan Crole
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files
+(the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE
+FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
